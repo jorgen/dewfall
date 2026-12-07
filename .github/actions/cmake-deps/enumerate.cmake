@@ -8,7 +8,8 @@
 #         -P enumerate.cmake
 #
 # One record per dependency: the root packages file's declarations in declaration order, then the
-# transitive packages from the lockfile (vio's boringssl, ada, ...), which a configure fetches too.
+# transitive packages from the lockfile that those reach (vio's boringssl, ada, ...), which a
+# configure fetches too.
 #
 #   KIND|name|version|entry|ALGO|hex|url|payload
 #
@@ -120,25 +121,55 @@ endmacro()
 
 include("${CMDEP_PACKAGES_FILE}")
 
-# Transitive packages: everything the lock resolved that the root does not declare itself. A
-# configure fetches these up front, before the dependencies that declare them are even added.
+# Transitive packages: what the lock resolved that the root does not declare itself, and that the
+# declared set reaches: one of the projects asking for it (REQUESTED_BY) is in the set. A configure
+# fetches these up front, before the dependencies that declare them are even added, and leaves the
+# rest of the lock alone. The lock is written with every option on; with DEW_BUILD_EXAMPLES off
+# there is no vui, so nothing of its freetype, harfbuzz or vulkan_headers is fetched either.
+set(_locked "")
 macro(CmDepLockFormat version)
 endmacro()
 macro(CmDepLocked name)
     cmake_parse_arguments(_L "" "VERSION;URL;GIT;COMMIT;HASH;DECLARED_BY;DECLARED_IN" "PATCHES;REQUESTED_BY" ${ARGN})
     if (NOT _L_DECLARED_BY STREQUAL ".")
-        list(FIND _names "${name}" _seen)
-        if (_seen EQUAL -1)
-            if (_L_GIT)
-                set(_L_URL "${_L_GIT}@${_L_COMMIT}")
-            endif ()
-            CmDepFetchPackage("${name}" "${_L_VERSION}" "${_L_URL}" "${_L_HASH}")
+        if (_L_GIT)
+            set(_L_URL "${_L_GIT}@${_L_COMMIT}")
         endif ()
+        list(APPEND _locked "${name}")
+        set(_locked_${name}_VERSION "${_L_VERSION}")
+        set(_locked_${name}_URL "${_L_URL}")
+        set(_locked_${name}_HASH "${_L_HASH}")
+        set(_locked_${name}_REQUESTED_BY "${_L_REQUESTED_BY}")
     endif ()
 endmacro()
 if (EXISTS "${CMDEP_LOCK_FILE}")
     include("${CMDEP_LOCK_FILE}")
 endif ()
+# Until nothing more is reached: a package may be listed before one that asks for it.
+set(_more TRUE)
+while (_more)
+    set(_more FALSE)
+    foreach (_name IN LISTS _locked)
+        if (_name IN_LIST _names)
+            continue()
+        endif ()
+        # A lock that does not say who asks: everything, as cmake-dep does.
+        set(_reached FALSE)
+        if ("${_locked_${_name}_REQUESTED_BY}" STREQUAL "")
+            set(_reached TRUE)
+        endif ()
+        foreach (_request IN LISTS _locked_${_name}_REQUESTED_BY)
+            string(REGEX REPLACE "=.*$" "" _who "${_request}")
+            if (_who IN_LIST _names)
+                set(_reached TRUE)
+            endif ()
+        endforeach ()
+        if (_reached)
+            CmDepFetchPackage("${_name}" "${_locked_${_name}_VERSION}" "${_locked_${_name}_URL}" "${_locked_${_name}_HASH}")
+            set(_more TRUE)
+        endif ()
+    endforeach ()
+endwhile ()
 
 list(LENGTH _records _count)
 if (_count EQUAL 0)

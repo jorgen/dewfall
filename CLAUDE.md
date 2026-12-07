@@ -62,7 +62,8 @@ use (a corrupt one is deleted and refetched), and the extracted trees are rebuil
 Used by `ci.yml` and by `wheels.yml`'s macOS/Windows legs.
 
 `enumerate.cmake` lists the dependency set without fetching: the packages file's declarations
-(evaluated with the build's `-D` options) plus the transitive packages in `CMake/cmdep.lock`. The
+(evaluated with the build's `-D` options) plus the transitive packages in `CMake/cmdep.lock` that
+those reach, which is what cmake-dep fetches (nothing of vui's with `DEW_BUILD_EXAMPLES` off). The
 key is `cmdep2-<epoch>-<profile>-<os>-<cmake-dep-pin>-<digest of that list>`; restore falls back to
 the newest entry under the prefix, so bumping one pin costs one download. The save step prunes
 archives the set no longer names and skips the upload when the exact key was restored.
@@ -360,10 +361,10 @@ On Linux vui needs `pkg-config libx11-dev libxkbcommon-dev libwayland-dev libway
 wayland-protocols`.
 
 Two traps when touching this:
-- The cmake-dep pinned in `CMakeLists.txt` (756bee3) caches each pin
-  (`DEWFALL_<DEP>_VERSION/_COMMIT/_SHA256`), so an existing build tree keeps the OLD pin after the
-  packages file changes and reports "-D override in effect". Reconfigure with
-  `-U "DEWFALL_<DEP>_*"`. `-DCMDEP_SOURCE_DIR_<DEP>=<checkout>` builds a
+- cmake-dep keeps each pin in the build tree's cache (`DEWFALL_<DEP>_VERSION/_COMMIT/_SHA256`).
+  A tree follows a pin the packages file moves, unless the pin was given with `-D` or edited: that
+  one is held, and reported as "-D override in effect", until `-U "DEWFALL_<DEP>_*"`. A tree that
+  was already behind when cmake-dep learned to follow (1a0c0cb) counts as held: drop its pins once. `-DCMDEP_SOURCE_DIR_<DEP>=<checkout>` builds a
   dependency from a local tree instead.
 - zstd's `project()` enables the generic ASM language, which would also claim `.asm` and take
   BoringSSL's NASM sources on Windows; `Build3rdParty.cmake` limits it to `.s`/`.S` around zstd's
