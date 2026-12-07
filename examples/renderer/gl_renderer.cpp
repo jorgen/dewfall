@@ -769,7 +769,7 @@ void gl_axis_gizmo_handler::draw(dew_draw_group_t &group, int viewport_width, in
   GLint prev_viewport[4];
   glGetIntegerv(GL_VIEWPORT, prev_viewport);
 
-  glViewport(margin, margin, gizmo_size, gizmo_size);
+  glViewport(inset_left + margin, margin, gizmo_size, gizmo_size);
   glDisable(GL_DEPTH_TEST);
 
   glUseProgram(program);
@@ -1159,6 +1159,7 @@ void gl_renderer::draw(clear clear, int viewport_width, int viewport_height)
       break;
     }
     case dew_axis_gizmo_lines:
+      axis_gizmo_handler.inset_left = inset_left;
       axis_gizmo_handler.draw(to_render, viewport_width, viewport_height);
       break;
     case dew_origin_anchor_mesh:

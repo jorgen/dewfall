@@ -9,10 +9,6 @@ macro(Build3rdParty)
     string(REPLACE "/GR-" "/GR" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
     string(REPLACE "-D_HAS_EXCEPTIONS=0" "" CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS}")
 
-    if (DEW_BUILD_EXAMPLES)
-        CmDepAddPackage(sdl OPTIONS SDL_TEST_LIBRARY=OFF)
-    endif ()
-
     # Everything below is linked statically into the dew libraries. BUILD_SHARED_LIBS is shadowed with
     # a normal variable rather than forced through OPTIONS, which would unset the user's cache entry.
     # vio has its own VIO_BUILD_SHARED, but BoringSSL (vio's dependency) follows BUILD_SHARED_LIBS.
@@ -20,7 +16,11 @@ macro(Build3rdParty)
     set(BUILD_SHARED_LIBS OFF)
     # vio keeps its include directory PRIVATE; PUBLIC_INCLUDE re-exposes it.
     CmDepAddPackage(vio CONFIG PUBLIC_INCLUDE src
-        OPTIONS VIO_BUILD_TESTS=OFF VIO_BUILD_EXAMPLES=OFF VIO_BUILD_GUI=OFF VIO_BUILD_SHARED=OFF VIO_INSTALL=OFF)
+        OPTIONS VIO_BUILD_TESTS=OFF VIO_BUILD_EXAMPLES=OFF VIO_BUILD_SHARED=OFF VIO_INSTALL=OFF)
+    # vui, for examples/renderer. After vio, so the vio it finds already added is the one above.
+    if (DEW_BUILD_EXAMPLES)
+        CmDepAddPackage(vui OPTIONS VUI_BUILD_TESTS=OFF VUI_BUILD_EXAMPLES=OFF)
+    endif ()
 
     # laszip is only needed for LAS/LAZ ingest (the write/convert path), which the WebAssembly read-only
     # data library does not build. Skip it under Emscripten.

@@ -289,7 +289,8 @@ Files in `src/converter/` that bridge converter and renderer:
 
 `examples/renderer/` contains a full OpenGL implementation:
 - `gl_renderer.h/cpp` — implements all renderer callbacks (create/init/modify/destroy buffer), dispatches draw groups to per-type handler classes (gl_aabb_handler, gl_flat_points_handler, gl_dyn_points_handler, etc.)
-- `renderer_example.cpp` — SDL window setup, main loop calling `dew_renderer_frame()` and `gl_renderer::draw()`
+- `renderer_example.cpp` — the viewer: one window on the vio loop, drawn by vui's toolkit (`vui::ui`). The program makes the GL context (4.1 core) and lends it to the toolkit (`ui::run_config_t::gl_context`); the scene is drawn by `gl_renderer` into a framebuffer texture once per presented toolkit frame (`run_config_t::on_stats`) and shown with `ui::texture_t`; the controls are in a `ui::drawer_t` over the scene's left edge. The toolkit leaves its own GL state behind, so `viewer_t::frame` sets everything the scene depends on each frame. The toolkit presents; nothing here draws to the window. `<dew/dewpp.hpp>` is included before glad because `<windows.h>`'s `near`/`far` macros erase the wrapper's fields.
+- `slider.h` — the example's own slider widget (vui has none yet)
 
 Pattern for implementing a custom renderer:
 1. Create `dew_renderer_callbacks_t` with your graphics API's buffer/texture lifecycle functions
@@ -336,14 +337,13 @@ regenerate it with `cmdep lock -DDEW_BUILD_EXAMPLES=ON -DDEW_BUILD_PYTHON=ON` af
 | zstd | 1.5.7 | Zstandard compression |
 | laszip | 3.5.0 | LAS/LAZ point cloud format |
 | libmorton | 0.2.10 | Morton/Z-order curve encoding |
-| SDL | 3.1.6 | Window/input for examples |
 | glm | 1.0.1 | Math library |
-| imgui | 1.91.6 | UI for examples |
 | fmt | 12.2.0 | String formatting (one pin for native and wasm; 11.x could not build the library target under emscripten) |
 | doctest | 2.4.12 | Unit testing |
 | argh | 431bf32 | Argument parsing |
 | unordered_dense | 4.1.2 | Fast hash map/set (ankerl) |
-| vio | 6dde1b6 | Async I/O / event loop / object store (git commit pin) |
+| vio | 47b2785 | Async I/O / event loop / object store (git commit pin) |
+| vui | 5709e22 | Windows, input and UI for `examples/renderer` (git commit pin; only when `DEW_BUILD_EXAMPLES=ON`) |
 | stbimage | b42009b | Image loading |
 | cmakerc | 952ff | CMake resource compiler |
 | nanobind | 2.13.0 | Python bindings (only when `DEW_BUILD_PYTHON=ON`) |
@@ -353,6 +353,21 @@ Pulled in transitively by vio (through the lockfile), not listed in `3rdPartyPac
 BoringSSL (TLS), ada (URL parsing), structify (vio's AWS credential parsing). vio has its own event
 loop; there is no libuv and no curl dependency — HTTP goes through vio. BoringSSL needs NASM on
 Windows x64.
+
+Likewise through vui: freetype, harfbuzz, vulkan_headers. vui pins a vio of its own; the root's
+declaration wins, so the build has one vio, which means a vui pin has to work with dewfall's vio.
+On Linux vui needs `pkg-config libx11-dev libxkbcommon-dev libwayland-dev libwayland-bin
+wayland-protocols`.
+
+Two traps when touching this:
+- The cmake-dep pinned in `CMakeLists.txt` (756bee3) caches each pin
+  (`DEWFALL_<DEP>_VERSION/_COMMIT/_SHA256`), so an existing build tree keeps the OLD pin after the
+  packages file changes and reports "-D override in effect". Reconfigure with
+  `-U "DEWFALL_<DEP>_*"`. `-DCMDEP_SOURCE_DIR_<DEP>=<checkout>` builds a
+  dependency from a local tree instead.
+- zstd's `project()` enables the generic ASM language, which would also claim `.asm` and take
+  BoringSSL's NASM sources on Windows; `Build3rdParty.cmake` limits it to `.s`/`.S` around zstd's
+  `add_subdirectory`.
 
 ## Debugging .dew Files with dew extract
 

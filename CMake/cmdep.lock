@@ -38,13 +38,6 @@ CmDepLocked(glm
     DECLARED_BY .
     REQUESTED_BY [==[.=1.0.1]==])
 
-CmDepLocked(imgui
-    VERSION [==[1.91.6]==]
-    URL [==[https://github.com/ocornut/imgui/archive/v1.91.6.tar.gz]==]
-    HASH SHA256=c5fbc5dcab1d46064001c3b84d7a88812985cde7e0e9ced03f5677bec1ba502a
-    DECLARED_BY .
-    REQUESTED_BY [==[.=1.91.6]==])
-
 CmDepLocked(laszip
     VERSION [==[3.5.0]==]
     URL [==[https://github.com/LASzip/LASzip/archive/refs/tags/3.5.0.tar.gz]==]
@@ -73,13 +66,6 @@ CmDepLocked(robin_map
     DECLARED_BY .
     REQUESTED_BY [==[.=1.4.1]==])
 
-CmDepLocked(sdl
-    VERSION [==[3.1.6]==]
-    URL [==[https://github.com/libsdl-org/SDL/archive/refs/tags/preview-3.1.6.tar.gz]==]
-    HASH SHA256=5da5e265c150b954d007bf1465b155d9df1d0d52f10115a49bb918dc8fe2826a
-    DECLARED_BY .
-    REQUESTED_BY [==[.=3.1.6]==])
-
 CmDepLocked(unordered_dense
     VERSION [==[4.1.2]==]
     URL [==[https://github.com/martinus/unordered_dense/archive/refs/tags/v4.1.2.tar.gz]==]
@@ -88,12 +74,20 @@ CmDepLocked(unordered_dense
     REQUESTED_BY [==[.=4.1.2]==])
 
 CmDepLocked(vio
-    VERSION [==[6dde1b6]==]
+    VERSION [==[47b2785]==]
     GIT [==[https://github.com/jorgen/vio.git]==]
-    COMMIT 6dde1b6d3b0cd1092bfaccf4a201f0d723aa237a
-    HASH SHA256=0aed5201b64fa1aaf25287f105c13a4f1aac5307b12ffc4d6761d3aef8a3fcbb
+    COMMIT 47b27853c2dda178fa81842c0ce0540881fd199b
+    HASH SHA256=bac8a95ef71ad9f9e6de973c4b3a18a178366c19c45b7446a0e7dfe85955f231
     DECLARED_BY .
-    REQUESTED_BY [==[.=6dde1b6]==])
+    REQUESTED_BY [==[.=47b2785]==] [==[vui=e090d73]==])
+
+CmDepLocked(vui
+    VERSION [==[5709e22]==]
+    GIT [==[https://github.com/jorgen/vui.git]==]
+    COMMIT 5709e224bd395846d7aaefd4626710ae0d97c623
+    HASH SHA256=c86b613b86b236e37e06e90382535ac54d1c3ebc9b190bf603dd60c9e070145a
+    DECLARED_BY .
+    REQUESTED_BY [==[.=5709e22]==])
 
 CmDepLocked(zlib_ng
     VERSION [==[2.3.3]==]
@@ -125,6 +119,22 @@ CmDepLocked(boringssl
     DECLARED_IN [==[CMake/3rdPartyPackages.cmake]==]
     REQUESTED_BY [==[vio=269525e]==])
 
+CmDepLocked(freetype
+    VERSION [==[2.15.0]==]
+    URL [==[https://github.com/freetype/freetype/archive/refs/tags/VER-2-15-0.tar.gz]==]
+    HASH SHA256=87c7f1f8699b91e89f773f7dcfa505b044e1dae67f62a55d4e29c3afdcac4fb8
+    DECLARED_BY vui
+    DECLARED_IN [==[CMake/3rdPartyPackages.cmake]==]
+    REQUESTED_BY [==[vui=2.15.0]==])
+
+CmDepLocked(harfbuzz
+    VERSION [==[15.1.0]==]
+    URL [==[https://github.com/harfbuzz/harfbuzz/releases/download/15.1.0/harfbuzz-15.1.0.tar.xz]==]
+    HASH SHA256=0fc7c565443a5f4be7da65ac5ee5bd737d9b158dc908708b7689a0a5796b0c8d
+    DECLARED_BY vui
+    DECLARED_IN [==[CMake/3rdPartyPackages.cmake]==]
+    REQUESTED_BY [==[vui=15.1.0]==])
+
 CmDepLocked(structify
     VERSION [==[b114582]==]
     URL [==[https://github.com/jorgen/structify/archive/b1145826ab4a06cbe32ae0c373a3161f74c48ac8.tar.gz]==]
@@ -132,3 +142,11 @@ CmDepLocked(structify
     DECLARED_BY vio
     DECLARED_IN [==[CMake/3rdPartyPackages.cmake]==]
     REQUESTED_BY [==[vio=b114582]==])
+
+CmDepLocked(vulkan_headers
+    VERSION [==[1.4.350.1]==]
+    URL [==[https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/vulkan-sdk-1.4.350.1.tar.gz]==]
+    HASH SHA256=6d1bb65e49520344cc0a48af3dc02e993781efff14c7ebdcb8ae9fa23ddf7e83
+    DECLARED_BY vui
+    DECLARED_IN [==[CMake/3rdPartyPackages.cmake]==]
+    REQUESTED_BY [==[vui=1.4.350.1]==])

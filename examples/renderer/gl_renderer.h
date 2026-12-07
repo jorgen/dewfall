@@ -147,6 +147,9 @@ public:
   void initialize() override;
   void draw(dew_draw_group_t &group, int viewport_width, int viewport_height);
 
+  // Pixels at the viewport's left edge that something else covers: the gizmo is drawn clear of them.
+  int inset_left = 0;
+
   GLuint vao;
   GLuint program;
   GLint attrib_position;
@@ -221,6 +224,9 @@ public:
 
   float point_world_size = 0.05f;
   float lod_scale_base = 1.1f;
+  // Pixels at the viewport's left edge that the application draws its own controls over. The scene
+  // still fills them; what is pinned to that edge, the axis gizmo, moves clear of them.
+  int inset_left = 0;
 
 private:
   static void static_dirty_callback(struct dew_renderer_t *renderer, void *renderer_user_ptr);

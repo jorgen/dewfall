@@ -65,7 +65,7 @@ option(BUILD_SHARED_LIBS "Build shared libs" ON)
 
 if(EMSCRIPTEN)
     # The WebAssembly build produces a single read-only data library (src/wasm); no shared libraries,
-    # tests, or examples, and no laszip/SDL. Everything below is guarded by EMSCRIPTEN so the native
+    # tests, or examples, and no laszip/vui. Everything below is guarded by EMSCRIPTEN so the native
     # build is unaffected.
     set(DEW_BUILD_TESTS OFF)
     set(DEW_BUILD_EXAMPLES OFF)

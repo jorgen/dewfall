@@ -48,11 +48,16 @@ cmake --build cmake-build-release
 | `dew_render` | rendering library |
 | `dew_common` | shared types |
 | `dew` | the dewfall CLI — convert, inspect, copy, LAS/LAZ introspection (see below) |
-| `renderer_example` | SDL/OpenGL viewer |
+| `renderer_example` | OpenGL viewer; its window and controls are [vui](https://github.com/jorgen/vui)'s |
 | `dew_render_wasm` / `dew_decode_worker` | browser renderer + decode-worker modules (Emscripten) |
 
 Tests are doctest (`private_interface_unit_tests`, `public_interface_unit_tests`), on by default via
 `DEW_BUILD_TESTS`.
+
+The viewer is built with the examples (`DEW_BUILD_EXAMPLES`, on by default). On Linux its window
+toolkit needs the X11 and Wayland development packages, on Debian and Ubuntu
+`pkg-config libx11-dev libxkbcommon-dev libwayland-dev libwayland-bin wayland-protocols`;
+`-DDEW_BUILD_EXAMPLES=OFF` builds without it.
 
 ## The `dew` CLI
 

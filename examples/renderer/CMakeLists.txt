@@ -1,28 +1,15 @@
 
 set(CMAKE_INCLUDE_CURRENT_DIR ON)
-configure_file(${imgui_SOURCE_DIR}/misc/fonts/Cousine-Regular.ttf ${CMAKE_CURRENT_SOURCE_DIR}/fonts/Cousine-Regular.ttf COPYONLY)
-configure_file(${imgui_SOURCE_DIR}/misc/fonts/DroidSans.ttf ${CMAKE_CURRENT_SOURCE_DIR}/fonts/DroidSans.ttf COPYONLY)
-configure_file(${imgui_SOURCE_DIR}/misc/fonts/Karla-Regular.ttf ${CMAKE_CURRENT_SOURCE_DIR}/fonts/Karla-Regular.ttf COPYONLY)
-configure_file(${imgui_SOURCE_DIR}/misc/fonts/ProggyClean.ttf ${CMAKE_CURRENT_SOURCE_DIR}/fonts/ProggyClean.ttf COPYONLY)
-configure_file(${imgui_SOURCE_DIR}/misc/fonts/ProggyTiny.ttf ${CMAKE_CURRENT_SOURCE_DIR}/fonts/ProggyTiny.ttf COPYONLY)
-configure_file(${imgui_SOURCE_DIR}/misc/fonts/Roboto-Medium.ttf ${CMAKE_CURRENT_SOURCE_DIR}/fonts/Roboto-Medium.ttf COPYONLY)
 
 add_executable(renderer_example
         renderer_example.cpp
         gl_renderer.cpp
         gl_renderer.h
+        slider.h
         glad.c
-        ${imgui_SOURCE_DIR}/imgui.cpp
-        ${imgui_SOURCE_DIR}/imgui_draw.cpp
-        ${imgui_SOURCE_DIR}/imgui_demo.cpp
-        ${imgui_SOURCE_DIR}/imgui.h
-        ${imgui_SOURCE_DIR}/imgui_widgets.cpp
-        ${imgui_SOURCE_DIR}/imgui_tables.cpp
-        ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp
-        ${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp
 )
 
-target_include_directories(renderer_example PRIVATE include ${imgui_SOURCE_DIR})
+target_include_directories(renderer_example PRIVATE include)
 # The generated C++ wrapper (header-only): include paths only, nothing to link.
 target_link_libraries(renderer_example PRIVATE dew::await)
 cmrc_add_resource_library(renderer_example_shaders ALIAS renderer_example::shaders NAMESPACE shaders
@@ -45,15 +32,6 @@ cmrc_add_resource_library(renderer_example_shaders ALIAS renderer_example::shade
         shaders/node_bbox.vert
         shaders/node_bbox.frag
 )
-cmrc_add_resource_library(renderer_example_fonts ALIAS renderer_example::fonts NAMESPACE fonts
-        fonts/Cousine-Regular.ttf
-        fonts/DroidSans.ttf
-        fonts/Karla-Regular.ttf
-        fonts/ProggyClean.ttf
-        fonts/ProggyTiny.ttf
-        fonts/Roboto-Medium.ttf
-)
-
 cmrc_add_resource_library(renderer_example_textures ALIAS renderer_example::textures NAMESPACE textures
         textures/back.jpg
         textures/bottom.jpg
@@ -63,12 +41,10 @@ cmrc_add_resource_library(renderer_example_textures ALIAS renderer_example::text
         textures/top.jpg
 )
 
-set(_renderer_example_deps dew_render dew_converter fmt glm renderer_example::shaders renderer_example::fonts renderer_example::textures SDL3::SDL3)
-if(TARGET SDL3::SDL3main)
-    list(APPEND _renderer_example_deps SDL3::SDL3main)
-endif()
-target_link_libraries(renderer_example PRIVATE ${_renderer_example_deps})
-copy_dll_for_target(renderer_example dew_render dew_converter dew_core SDL3::SDL3)
+# vui::ui is the toolkit; it brings the window layer (vui::vui) and vio, the loop both run on. This
+# example is a host with a loop of its own, as query_async is, so it links its own vio.
+target_link_libraries(renderer_example PRIVATE dew_render dew_converter fmt glm renderer_example::shaders renderer_example::textures vui::ui)
+copy_dll_for_target(renderer_example dew_render dew_converter dew_core)
 setWarningFlagsForTarget(renderer_example)
 if(NOT MSVC)
     target_compile_options(renderer_example PRIVATE -Wno-language-extension-token)
