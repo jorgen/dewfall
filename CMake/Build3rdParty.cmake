@@ -95,7 +95,13 @@ macro(Build3rdParty)
         # No pthreads in the single-threaded wasm build.
         set(ZSTD_MULTITHREAD_SUPPORT OFF CACHE BOOL "" FORCE)
     endif ()
+    # zstd's project() enables the generic ASM language, for its one .S file. Left to itself that
+    # language also claims .asm, and the language enabled last owns an extension: on Windows x64 it
+    # takes BoringSSL's NASM sources away from ASM_NASM, and they are then handed to a compiler that
+    # cannot read them. CMake keeps a list it is given, so give it the two zstd can mean.
+    set(CMAKE_ASM_SOURCE_FILE_EXTENSIONS s S)
     add_subdirectory(${zstd_SOURCE_DIR}/build/cmake ${CMAKE_CURRENT_BINARY_DIR}/zstd_build SYSTEM EXCLUDE_FROM_ALL)
+    unset(CMAKE_ASM_SOURCE_FILE_EXTENSIONS)
     unset(ZSTD_BUILD_PROGRAMS CACHE)
     unset(ZSTD_BUILD_SHARED CACHE)
     unset(ZSTD_BUILD_STATIC CACHE)
