@@ -19,7 +19,7 @@ Named for the moment a cloud settles into points. Friends call it **dew**.
 
 ## Highlights
 
-- **Converter pipeline** — streams arbitrary input (LAS/LAZ built in, or your own reader callbacks)
+- **Converter pipeline** — streams arbitrary input (LAS/LAZ and PLY built in, or your own reader callbacks)
   through morton sorting, octree subdivision, leaf collapse, and bottom-up LOD generation, with a
   bounded memory budget and crash-safe checkpointing throughout.
 - **The `.dew` format** — every node's attribute buffer is its own compressed blob. In an object
@@ -65,6 +65,7 @@ One binary, five subcommands — this is the full-fledged converter and dataset 
 
 ```bash
 dew convert input.laz -o output.dew        # convert (multiple inputs / wildcards work too)
+dew convert a.ply b.ply -o output.dew      # PLY as well: ascii or binary
 dew convert *.laz -o s3://bucket/set \
     -C 'region=eu-north-1'                 # convert straight into a bucket: finished subtrees
                                            # upload incrementally while the conversion runs
@@ -96,7 +97,9 @@ dew_converter_wait_idle(converter, &error);
 dew_converter_destroy(converter);
 ```
 
-LAS/LAZ input is built in; arbitrary sources plug in through
+LAS/LAZ and PLY input is built in, chosen per file. A PLY file's `vertex` element becomes the points:
+x/y/z the positions, red/green/blue `rgb`, nx/ny/nz `normal`, and any other property an attribute of
+its own name; faces are skipped. Arbitrary sources plug in through
 `dew_converter_set_file_converter_callbacks` (pre_init / init / convert_data callbacks that
 stream your format's points into the provided buffers). Converting straight into a bucket is
 one call — finished subtrees upload while the conversion runs:
@@ -163,7 +166,7 @@ import dew
 conv = dew.Converter("output.dew", dew.ConverterOpenFileSemantics.truncate)
 conv.set_compression(dew.ConverterCompression.zstd)
 conv.set_runtime_callbacks(progress=lambda p: print(f"{p:.0%}"))
-conv.add_data_file(["input.laz"])          # LAS/LAZ callbacks are the default
+conv.add_data_file(["input.laz"])          # LAS/LAZ and PLY are built in
 conv.wait_idle()
 print(conv.get_compression_stats().input_file_count)
 ```

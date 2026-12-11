@@ -40,6 +40,7 @@
 
 #include <dew/core/error.h>
 #include <dew/converter/converter.h>
+#include <dew/converter/builtin_file_convert_callbacks.h>
 #include <dew/converter/laszip_file_convert_callbacks.h>
 #include <dew/core/default_attribute_names.h>
 
@@ -418,7 +419,7 @@ template <class ClsT> void bind_set_file_converter_callbacks(ClsT &cls, nb::modu
     },
     nb::arg("pre_init").none(), nb::arg("init").none(), nb::arg("convert_data").none(),
     nb::arg("destroy").none() = nb::none(),
-    "Feed point data from Python instead of the built-in LAS/LAZ reader.\n\n"
+    "Feed point data from Python instead of the built-in LAS/LAZ and PLY readers.\n\n"
     "pre_init(filename) -> ConverterFilePreInitInfo | None\n"
     "init(filename, header, attributes) -> per-file state object; fill `header`\n"
     "    and register attributes via attributes.add_attribute(...); the first\n"
@@ -433,13 +434,22 @@ template <class ClsT> void bind_set_file_converter_callbacks(ClsT &cls, nb::modu
     "this process. Callbacks run on converter-internal threads.");
 }
 
+template <class ClsT> void bind_use_builtin_callbacks(ClsT &cls)
+{
+  using Holder = typename ClsT::Type;
+  cls.def(
+    "use_builtin_callbacks",
+    [](Holder &self) { dew_converter_set_file_converter_callbacks(self.h, dew_builtin_callbacks()); },
+    "Restore the constructor default: LAS/LAZ and PLY files, told apart by what is in them.");
+}
+
 template <class ClsT> void bind_use_laszip_callbacks(ClsT &cls)
 {
   using Holder = typename ClsT::Type;
   cls.def(
     "use_laszip_callbacks",
     [](Holder &self) { dew_converter_set_file_converter_callbacks(self.h, dew_laszip_callbacks()); },
-    "Restore the built-in LAS/LAZ file-convert callbacks (the constructor default).");
+    "Read every file as LAS/LAZ.");
 }
 
 } // namespace dewpy

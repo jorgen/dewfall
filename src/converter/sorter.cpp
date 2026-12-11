@@ -25,8 +25,12 @@
 #include <dew/core/default_attribute_names.h>
 
 #include "type_from_type.hpp"
+#include <algorithm>
+#include <cmath>
+#include <cstring>
 #include <limits>
 #include <numeric>
+#include <type_traits>
 #include <vector>
 
 #include <fmt/printf.h>
@@ -323,6 +327,35 @@ static void reorder_buffer_into(uint32_t count, const INDEX_T *indecies_begin, s
   }
 }
 
+template <typename T>
+void point_to_world(const dew_converter_header_t &public_header, const vec_t<T> &point, double (&pos)[3])
+{
+  for (int i = 0; i < 3; i++)
+    pos[i] = double(point.data[i]) * public_header.scale[i] + public_header.offset[i];
+}
+
+// The bounds of a chunk's floating point positions. False if one of them is not finite.
+template <typename T>
+bool find_bounds(const dew_converter_header_t &public_header, const points_t &points, double (&min)[3], double (&max)[3])
+{
+  std::fill_n(min, 3, std::numeric_limits<double>::max());
+  std::fill_n(max, 3, std::numeric_limits<double>::lowest());
+  const auto *point_data = reinterpret_cast<const vec_t<T> *>(points.buffers.buffers[0].data);
+  for (uint64_t i = 0; i < points.header.point_count; i++)
+  {
+    double pos[3];
+    point_to_world(public_header, point_data[i], pos);
+    for (int n = 0; n < 3; n++)
+    {
+      if (!std::isfinite(pos[n]))
+        return false;
+      min[n] = std::min(min[n], pos[n]);
+      max[n] = std::max(max[n], pos[n]);
+    }
+  }
+  return true;
+}
+
 template <typename T, typename INDEX_T, typename MT, size_t C>
 void convert_and_sort_morton(const tree_config_t &tree_config, attributes_configs_t &attributes_config, const dew_converter_header_t &public_header, points_t &points, double smallest_scale, dew_type_t type, dew_error_t &error, bool store_original_order)
 {
@@ -340,7 +373,7 @@ void convert_and_sort_morton(const tree_config_t &tree_config, attributes_config
   uint64_t tmp[3] = {};
   const vec_t<T> *point_data = reinterpret_cast<const vec_t<T> *>(points.buffers.buffers[0].data);
 
-  bool scale_is_same = smallest_scale == public_header.scale[0] && smallest_scale == public_header.scale[1] && smallest_scale == public_header.scale[2];
+  const bool scale_is_same = std::is_integral_v<T> && smallest_scale == public_header.scale[0] && smallest_scale == public_header.scale[1] && smallest_scale == public_header.scale[2];
 
   if (scale_is_same)
   {
@@ -357,6 +390,19 @@ void convert_and_sort_morton(const tree_config_t &tree_config, attributes_config
       tmp[0] = int64_t(point.data[0]) - local_offset_diff[0];
       tmp[1] = int64_t(point.data[1]) - local_offset_diff[1];
       tmp[2] = int64_t(point.data[2]) - local_offset_diff[2];
+      morton::encode(tmp, morton_begin[i]);
+    }
+  }
+  else if constexpr (std::is_floating_point_v<T>)
+  {
+    for (uint64_t i = 0; i < count; i++)
+    {
+      double pos[3];
+      point_to_world(public_header, point_data[i], pos);
+      // The same rounding as the bounds that picked MT, and as the pre-init minimum the done-morton
+      // watermark is derived from: a point must not land below either.
+      for (int n = 0; n < 3; n++)
+        tmp[n] = uint64_t(round((pos[n] - tree_config.offset[n]) / smallest_scale));
       morton::encode(tmp, morton_begin[i]);
     }
   }
@@ -481,23 +527,37 @@ void convert_and_sort(const tree_config_t &tree_config, attributes_configs_t &at
   convert_morton_to_pos(smallest_scale, tree_config.offset, global_min, global_min_pos);
   convert_morton_to_pos(smallest_scale, tree_config.offset, global_max, global_max_pos);
 
+  double min[3];
+  double max[3];
+  memcpy(min, public_header.min, sizeof(min));
+  memcpy(max, public_header.max, sizeof(max));
+  if constexpr (std::is_floating_point_v<T>)
+  {
+    if (header.point_count > 0 && !find_bounds<T>(public_header, points, min, max))
+    {
+      error.msg = "A position is not a finite number.";
+      error.code = -1;
+      return;
+    }
+  }
+
   dew_type_t target_format;
-  if (public_header.min[0] == -std::numeric_limits<double>::max() && public_header.min[1] == -std::numeric_limits<double>::max() && public_header.min[2] == -std::numeric_limits<double>::max() &&
-      public_header.max[0] == std::numeric_limits<double>::max() && public_header.max[1] == std::numeric_limits<double>::max() && public_header.max[2] == std::numeric_limits<double>::max())
+  if (min[0] == -std::numeric_limits<double>::max() && min[1] == -std::numeric_limits<double>::max() && min[2] == -std::numeric_limits<double>::max() &&
+      max[0] == std::numeric_limits<double>::max() && max[1] == std::numeric_limits<double>::max() && max[2] == std::numeric_limits<double>::max())
   {
     target_format = dew_type_t::dew_type_m192;
   }
-  else if (public_header.min[0] < global_min_pos[0] || public_header.min[1] < global_min_pos[1] || public_header.min[2] < global_min_pos[2] || global_max_pos[0] < public_header.max[0] ||
-           global_max_pos[1] < public_header.max[1] || global_max_pos[2] < public_header.max[2])
+  else if (min[0] < global_min_pos[0] || min[1] < global_min_pos[1] || min[2] < global_min_pos[2] || global_max_pos[0] < max[0] ||
+           global_max_pos[1] < max[1] || global_max_pos[2] < max[2])
   {
-    error.msg = "Data for is outside the dataset range.";
+    error.msg = "Points lie outside of the range this dataset can hold.";
     error.code = -1;
     return;
   }
   else
   {
-    convert_pos_to_morton(smallest_scale, tree_config.offset, public_header.min, header.morton_min);
-    convert_pos_to_morton(smallest_scale, tree_config.offset, public_header.max, header.morton_max);
+    convert_pos_to_morton(smallest_scale, tree_config.offset, min, header.morton_min);
+    convert_pos_to_morton(smallest_scale, tree_config.offset, max, header.morton_max);
     int lod = morton::morton_lod(header.morton_min, header.morton_max);
     target_format = morton_type_from_lod(lod);
   }
@@ -547,8 +607,15 @@ void sort_points(const tree_config_t &tree_config, attributes_configs_t &attribu
   case dew_type_i32:
     convert_and_sort_resolve_index_t<int32_t>(tree_config, attributes_configs, public_header, points, error, store_original_order);
     break;
+  case dew_type_r32:
+    convert_and_sort_resolve_index_t<float>(tree_config, attributes_configs, public_header, points, error, store_original_order);
+    break;
+  case dew_type_r64:
+    convert_and_sort_resolve_index_t<double>(tree_config, attributes_configs, public_header, points, error, store_original_order);
+    break;
   default:
-    assert(false);
+    error.msg = "The type of " DEW_ATTRIBUTE_XYZ " has to be i32, r32 or r64.";
+    error.code = -1;
   }
 }
 } // namespace dew::converter

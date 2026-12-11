@@ -96,6 +96,8 @@ public:
   void lower_lod_floor(const morton::morton192_t &floor);
   void set_tree_initialization_config(const tree_config_t &config);
   void set_tree_initialization_scale(double scale);
+  // Move the octree's origin down so that `min` is above it, on the axes where it is not.
+  void lower_tree_initialization_offset(const double (&min)[3]);
   // Read the pre-init config WITHOUT sealing it (for consumers that only need provisional values
   // while the first batch's source scale may still be adopted).
   tree_config_t tree_config_peek()

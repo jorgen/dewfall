@@ -569,6 +569,10 @@ vio::task_t<void> processor_t::do_handle_new_files(std::vector<std::pair<input_d
         _tree_handler.set_tree_initialization_scale(file_finest);
       }
     }
+    // Likewise the origin: a position is stored as its distance from there, so nothing can lie below
+    // it. Only ever moved down, and with room to spare for what later batches bring.
+    if (r.pre_init_result.found_min && !_tree_handler.configuration_initialized())
+      _tree_handler.lower_tree_initialization_offset(r.pre_init_result.min);
   }
   std::vector<input_data_id_t> settled;
   settled.reserve(results.size());
@@ -677,6 +681,16 @@ void processor_t::handle_sub_added(input_data_id_t &&event)
 
 void processor_t::handle_sorted_points(std::pair<points_t, dew_error_t> &&event)
 {
+  // The chunk's buffers are still as the source wrote them, so there is nothing to put in a tree. It is
+  // accounted for like one that was inserted, or the conversion would wait for it for ever.
+  if (event.second.code != 0)
+  {
+    const auto input_id = event.first.header.input_id;
+    handle_storage_error(std::move(event.second));
+    _input_data_source_registry.handle_tree_done_with_input(input_id);
+    maybe_start_lod();
+    return;
+  }
   _input_data_source_registry.handle_sorted_points(event.first.header.input_id, event.first.header.morton_min, event.first.header.morton_max);
   _storage_handler.write(
     event.first.header, event.first.attributes_id, std::move(event.first.buffers),

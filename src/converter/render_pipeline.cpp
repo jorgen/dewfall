@@ -401,8 +401,7 @@ io_upload_stats_t process_io_and_upload(
     auto tn0 = clock::now();
     std::shared_ptr<uint8_t[]> normalized_data;
     uint32_t normalized_size = 0;
-    bool should_normalize = (attr_min < attr_max) &&
-                           !(loaded.attribute_type == dew_type_u16 && loaded.attribute_components == dew_components_3);
+    const bool should_normalize = attribute_should_normalize(loaded.attribute_type, loaded.attribute_components, attr_min, attr_max);
     if (should_normalize)
     {
       normalized_data = normalize_attribute_to_float(loaded.attribute_data, loaded.attribute_data_size,

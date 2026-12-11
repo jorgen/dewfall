@@ -5,6 +5,7 @@ add_executable(renderer_example
         renderer_example.cpp
         gl_renderer.cpp
         gl_renderer.h
+        ply_import.h
         slider.h
         glad.c
 )

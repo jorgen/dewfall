@@ -4,6 +4,7 @@ set(public_headers
         dew/converter/converter.h
         dew/converter/connection_cli.h
         dew/converter/converter_data_source.h
+        dew/converter/builtin_file_convert_callbacks.h
 )
 
 set(private_headers
@@ -27,6 +28,7 @@ set(private_headers
         render_pipeline.hpp
         input_data_source_registry.hpp
         native_node_data_loader.hpp
+        ply_file_convert_callbacks.hpp
 )
 
 set(sources
@@ -34,7 +36,9 @@ set(sources
         processor.cpp
         reader.cpp
         input_header.cpp
+        builtin_file_convert_callbacks.cpp
         laszip_file_convert_callbacks.cpp
+        ply_file_convert_callbacks.cpp
         sorter.cpp
         tree_build.cpp
         pre_init_file_retriever.cpp

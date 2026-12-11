@@ -40,4 +40,5 @@ render/dew/render/skybox_data_source.h
 access/dew/access/query.h
 converter/dew/converter/converter.h
 converter/dew/converter/converter_data_source.h
+converter/dew/converter/builtin_file_convert_callbacks.h
 converter/dew/converter/laszip_file_convert_callbacks.h

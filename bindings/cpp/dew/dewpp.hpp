@@ -34,6 +34,7 @@
 #pragma once
 
 #include <dew/access/query.hpp>
+#include <dew/converter/builtin_file_convert_callbacks.hpp>
 #include <dew/converter/converter.hpp>
 #include <dew/converter/converter_data_source.hpp>
 #include <dew/converter/laszip_file_convert_callbacks.hpp>
