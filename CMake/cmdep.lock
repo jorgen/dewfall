@@ -82,12 +82,12 @@ CmDepLocked(vio
     REQUESTED_BY [==[.=47b2785]==] [==[vui=e090d73]==])
 
 CmDepLocked(vui
-    VERSION [==[5709e22]==]
+    VERSION [==[35253a2]==]
     GIT [==[https://github.com/jorgen/vui.git]==]
-    COMMIT 5709e224bd395846d7aaefd4626710ae0d97c623
-    HASH SHA256=c86b613b86b236e37e06e90382535ac54d1c3ebc9b190bf603dd60c9e070145a
+    COMMIT 35253a267a0572d66cd4ece3d4aac53eb8b50d23
+    HASH SHA256=2f20127af521356034b9bcbbd154112766336396f60aa56f96e097fb5c59c1c7
     DECLARED_BY .
-    REQUESTED_BY [==[.=5709e22]==])
+    REQUESTED_BY [==[.=35253a2]==])
 
 CmDepLocked(zlib_ng
     VERSION [==[2.3.3]==]

@@ -356,7 +356,7 @@ regenerate it with `cmdep lock -DDEW_BUILD_EXAMPLES=ON -DDEW_BUILD_PYTHON=ON` af
 | argh | 431bf32 | Argument parsing |
 | unordered_dense | 4.1.2 | Fast hash map/set (ankerl) |
 | vio | 47b2785 | Async I/O / event loop / object store (git commit pin) |
-| vui | 5709e22 | Windows, input and UI for `examples/renderer` (git commit pin; only when `DEW_BUILD_EXAMPLES=ON`) |
+| vui | 35253a2 | Windows, input and UI for `examples/renderer` (git commit pin; only when `DEW_BUILD_EXAMPLES=ON`) |
 | stbimage | b42009b | Image loading |
 | cmakerc | 952ff | CMake resource compiler |
 | nanobind | 2.13.0 | Python bindings (only when `DEW_BUILD_PYTHON=ON`) |
