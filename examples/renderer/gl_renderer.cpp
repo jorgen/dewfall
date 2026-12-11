@@ -7,20 +7,24 @@
 #define CMRC_NO_EXCEPTIONS 1
 #include <cmrc/cmrc.hpp>
 
+#ifdef _MSC_VER
 #pragma warning(push)
 #pragma warning(disable : 4201)
 #pragma warning(disable : 4127)
+#endif
 #include <glm/glm.hpp>
 #include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
+#ifdef _MSC_VER
 #pragma warning(pop)
+#endif
 
 CMRC_DECLARE(shaders);
 
 struct shader_deleter
 {
-  shader_deleter(GLuint shader)
-    : shader(shader)
+  shader_deleter(GLuint shader_id)
+    : shader(shader_id)
   {
   }
   ~shader_deleter()
@@ -1026,9 +1030,9 @@ void gl_origin_anchor_handler::draw(dew_draw_group_t &group)
   glDisable(GL_BLEND);
 }
 
-gl_renderer::gl_renderer(dew_renderer_t *renderer, dew_camera_t *camera)
-  : renderer(renderer)
-  , camera(camera)
+gl_renderer::gl_renderer(dew_renderer_t *renderer_handle, dew_camera_t *camera_handle)
+  : renderer(renderer_handle)
+  , camera(camera_handle)
 {
   dew_renderer_callbacks_t callbacks = {};
   callbacks.dirty = &static_dirty_callback;

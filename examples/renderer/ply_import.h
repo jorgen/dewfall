@@ -60,10 +60,10 @@ public:
     }
     _converter = std::move(*converter);
     dew_converter_runtime_callbacks_t callbacks{};
-    callbacks.error = [](void *self, const dew_error_t *error) {
+    callbacks.error = [](void *self, const dew_error_t *converter_error) {
       const char *message = nullptr;
       size_t size = 0;
-      dew_error_get_info(error, nullptr, &message, &size);
+      dew_error_get_info(converter_error, nullptr, &message, &size);
       static_cast<ply_import_t *>(self)->fail({message, size});
     };
     dew_converter_set_runtime_callbacks(_converter.handle(), callbacks, this);
