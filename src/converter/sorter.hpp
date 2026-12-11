@@ -26,5 +26,14 @@ namespace dew::converter
 {
 using namespace dew::core;
 void sort_points(const tree_config_t &tree_config, attributes_configs_t &attributes_configs, const dew_converter_header_t &public_header, points_t &points, dew_error_t &error, bool store_original_order = false);
+
+constexpr uint32_t sorted_piece_count(uint32_t point_count, uint32_t max_points)
+{
+  return point_count ? (point_count + max_points - 1) / max_points : 1;
+}
+
+// Cuts sorted points into runs of at most max_points, with input ids counting up from that of `points`. A tree
+// node reads a blob whole to use any part of it, so the blobs of scattered input have to be small in space.
+std::vector<points_t> split_sorted_points(attributes_configs_t &attributes_configs, points_t &&points, uint32_t max_points);
 }
 

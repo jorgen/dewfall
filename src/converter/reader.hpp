@@ -49,6 +49,13 @@ struct get_points_file_t
   dew_converter_file_convert_callbacks_t callbacks;
 };
 
+struct sorted_chunk_t
+{
+  input_data_id_t input_id;
+  std::vector<points_t> pieces;
+  dew_error_t error;
+};
+
 struct point_reader_file_t;
 struct unsorted_points_event_t
 {
@@ -107,7 +114,7 @@ public:
   perf_stats_t &perf_stats;
   dew_converter_header_t public_header;
   points_t points;
-  dew_error_t error;
+  sorted_chunk_t sorted;
   bool _done{false};
 };
 
@@ -116,7 +123,7 @@ struct point_reader_file_t
   point_reader_file_t(const tree_config_t &a_tree_config, vio::event_loop_t &a_event_loop, vio::thread_pool_t &a_thread_pool, attributes_configs_t &a_attributes_configs, perf_stats_t &a_perf_stats,
                       const get_points_file_t &file,
                       vio::event_pipe_t<std::tuple<input_data_id_t, attributes_id_t, dew_converter_header_t>> &input_init_pipe, vio::event_pipe_t<input_data_id_t> &sub_added, vio::event_pipe_t<unsorted_points_event_t> &unsorted_points,
-                      vio::event_pipe_t<std::pair<points_t, dew_error_t>> &a_sorted_points_pipe)
+                      vio::event_pipe_t<sorted_chunk_t> &a_sorted_points_pipe)
     : tree_config(a_tree_config)
     , event_loop(a_event_loop)
     , thread_pool(a_thread_pool)
@@ -136,7 +143,7 @@ struct point_reader_file_t
   perf_stats_t &perf_stats;
   std::unique_ptr<get_data_worker_t> input_reader;
   std::vector<std::unique_ptr<sort_worker_t>> sort_workers;
-  vio::event_pipe_t<std::pair<points_t, dew_error_t>> &sorted_points_pipe;
+  vio::event_pipe_t<sorted_chunk_t> &sorted_points_pipe;
   uint32_t input_split = 0;
   uint32_t sort_done = 0;
 };
@@ -178,7 +185,7 @@ class point_reader_t : public vio::about_to_block_t
 public:
   point_reader_t(vio::event_loop_t &event_loop, vio::thread_pool_t &thread_pool, attributes_configs_t &attributes_configs, perf_stats_t &perf_stats,
                  vio::event_pipe_t<std::tuple<input_data_id_t, attributes_id_t, dew_converter_header_t>> &input_init_pipe, vio::event_pipe_t<input_data_id_t> &sub_added,
-                 vio::event_pipe_t<std::pair<points_t, dew_error_t>> &sorted_points_pipe, vio::event_pipe_t<input_data_id_t> &done_with_file, vio::event_pipe_t<file_error_t> &file_errors);
+                 vio::event_pipe_t<sorted_chunk_t> &sorted_points_pipe, vio::event_pipe_t<input_data_id_t> &done_with_file, vio::event_pipe_t<file_error_t> &file_errors);
   void add_file(tree_config_t tree_config, get_points_file_t &&new_file);
 
   // Teardown barrier: after this returns, this reader will never enqueue onto the shared thread pool
@@ -198,7 +205,7 @@ private:
   perf_stats_t &_perf_stats;
   vio::event_pipe_t<std::tuple<input_data_id_t, attributes_id_t, dew_converter_header_t>> &_input_init_pipe;
   vio::event_pipe_t<input_data_id_t> &_sub_added;
-  vio::event_pipe_t<std::pair<points_t, dew_error_t>> &_sorted_points_pipe;
+  vio::event_pipe_t<sorted_chunk_t> &_sorted_points_pipe;
   vio::event_pipe_t<input_data_id_t> &_done_with_file;
   vio::event_pipe_t<file_error_t> &_file_errors;
   vio::event_pipe_t<tree_config_t, get_points_file_t> _new_files_pipe;

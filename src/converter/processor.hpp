@@ -205,7 +205,7 @@ private:
 
   vio::event_pipe_t<std::tuple<input_data_id_t, attributes_id_t, dew_converter_header_t>> _input_init;
   vio::event_pipe_t<input_data_id_t> _sub_added;
-  vio::event_pipe_t<std::pair<points_t, dew_error_t>> _sorted_points;
+  vio::event_pipe_t<sorted_chunk_t> _sorted_points;
   vio::event_pipe_t<file_error_t> _point_reader_file_errors;
   vio::event_pipe_t<input_data_id_t> _point_reader_done_with_file;
 
@@ -227,7 +227,7 @@ private:
   vio::task_t<void> do_handle_new_files(std::vector<std::pair<input_data_id_t, input_name_ref_t>> file_refs, tree_config_t tree_config);
   void handle_input_init_done(std::tuple<input_data_id_t, attributes_id_t, dew_converter_header_t> &&event);
   void handle_sub_added(input_data_id_t &&event);
-  void handle_sorted_points(std::pair<points_t, dew_error_t> &&event);
+  void handle_sorted_points(sorted_chunk_t &&event);
   void handle_file_errors(file_error_t &&error);
   void handle_file_reading_done(input_data_id_t &&file);
   void handle_index_write_done();

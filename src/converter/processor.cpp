@@ -679,22 +679,27 @@ void processor_t::handle_sub_added(input_data_id_t &&event)
   _input_data_source_registry.handle_sub_added(event);
 }
 
-void processor_t::handle_sorted_points(std::pair<points_t, dew_error_t> &&event)
+void processor_t::handle_sorted_points(sorted_chunk_t &&chunk)
 {
   // The chunk's buffers are still as the source wrote them, so there is nothing to put in a tree. It is
   // accounted for like one that was inserted, or the conversion would wait for it for ever.
-  if (event.second.code != 0)
+  if (chunk.error.code != 0)
   {
-    const auto input_id = event.first.header.input_id;
-    handle_storage_error(std::move(event.second));
-    _input_data_source_registry.handle_tree_done_with_input(input_id);
+    handle_storage_error(std::move(chunk.error));
+    _input_data_source_registry.handle_tree_done_with_input(chunk.input_id);
     maybe_start_lod();
     return;
   }
-  _input_data_source_registry.handle_sorted_points(event.first.header.input_id, event.first.header.morton_min, event.first.header.morton_max);
-  _storage_handler.write(
-    event.first.header, event.first.attributes_id, std::move(event.first.buffers),
-    [this](const storage_header_t &header, attributes_id_t attributes, std::vector<storage_location_t> locations, const dew_error_t &) { this->handle_points_written(header, attributes, std::move(locations)); });
+  // The reader announced the chunk as one part. The rest have to count before the first can be done.
+  for (size_t i = 1; i < chunk.pieces.size(); i++)
+    _input_data_source_registry.handle_sub_added(chunk.input_id);
+  for (auto &piece : chunk.pieces)
+  {
+    _input_data_source_registry.handle_sorted_points(piece.header.input_id, piece.header.morton_min, piece.header.morton_max);
+    _storage_handler.write(
+      piece.header, piece.attributes_id, std::move(piece.buffers),
+      [this](const storage_header_t &header, attributes_id_t attributes, std::vector<storage_location_t> locations, const dew_error_t &) { this->handle_points_written(header, attributes, std::move(locations)); });
+  }
 }
 
 void processor_t::handle_file_errors(file_error_t &&error)

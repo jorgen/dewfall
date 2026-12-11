@@ -265,20 +265,21 @@ std::shared_ptr<uint8_t[]> compression_stats_t::serialize(uint32_t &out_size) co
 
 void compression_stats_t::subtract_source(const std::string &name, const point_format_t &format, uint32_t point_count, uint32_t extra_uncompressed, uint32_t compressed)
 {
-  // Exact (name, format) first; fall back to name-only because the morton attribute is WRITTEN at the
-  // buffer's own morton width, which can differ from the width recorded in the attributes config.
+  // Exact (name, format) first, then the same type: the morton attribute is written as one component and
+  // keeps the source's three in the attributes config. Name-only last, for a config whose type differs too.
   attribute_compression_stats_t *match = nullptr;
+  int best = 0;
   for (auto &attr : per_attribute)
   {
     if (attr.name != name)
       continue;
-    if (attr.format.type == format.type && attr.format.components == format.components)
+    const bool same_type = attr.format.type == format.type;
+    const int quality = same_type && attr.format.components == format.components ? 3 : same_type ? 2 : 1;
+    if (quality > best)
     {
+      best = quality;
       match = &attr;
-      break;
     }
-    if (!match)
-      match = &attr;
   }
   if (!match)
     return;

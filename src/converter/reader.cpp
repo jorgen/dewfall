@@ -115,6 +115,7 @@ void get_data_worker_t::work()
     bytes_per_point += uint64_t(size_for_format(format.type, format.components));
   uint64_t target_points = point_reader_file.tree_config.read_chunk_byte_target / (bytes_per_point ? bytes_per_point : 1);
   uint32_t convert_size = uint32_t(std::clamp<uint64_t>(target_points, point_reader_file.tree_config.node_point_limit, k_default_max_chunk_points));
+  const uint32_t pieces_per_chunk = sorted_piece_count(convert_size, point_reader_file.tree_config.node_point_limit);
   uint8_t done_read_file = false;
   uint32_t local_points_read;
   uint32_t sub_part = 0;
@@ -123,8 +124,8 @@ void get_data_worker_t::work()
     auto batch_start = std::chrono::steady_clock::now();
     points_t points;
     points.header = storage_header;
-    points.header.input_id.sub = sub_part++;
-    assert(points.header.input_id.sub < (1u << 30) && "reader sub ids must stay clear of the collapsed-leaf id bits");
+    points.header.input_id.sub = sub_part++ * pieces_per_chunk;
+    assert(points.header.input_id.sub + pieces_per_chunk < (1u << 30) && "reader sub ids must stay clear of the collapsed-leaf id bits");
     points.header.point_count = convert_size;
     points.attributes_id = attributes_id;
     attribute_buffers_initialize(attribute_info, points.buffers, convert_size);
@@ -184,7 +185,8 @@ sort_worker_t::sort_worker_t(const tree_config_t &a_tree_config, point_reader_fi
 void sort_worker_t::work()
 {
   auto sort_start = std::chrono::steady_clock::now();
-  sort_points(_tree_config, attributes_configs, public_header, points, error, _tree_config.store_original_order);
+  sorted.input_id = points.header.input_id;
+  sort_points(_tree_config, attributes_configs, public_header, points, sorted.error, _tree_config.store_original_order);
   auto sort_end = std::chrono::steady_clock::now();
 
   uint64_t sort_bytes = 0;
@@ -193,12 +195,15 @@ void sort_worker_t::work()
 
   auto sort_us = uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(sort_end - sort_start).count());
   perf_stats.sort.record(sort_bytes, sort_us);
+
+  if (sorted.error.code == 0)
+    sorted.pieces = split_sorted_points(attributes_configs, std::move(points), _tree_config.node_point_limit);
 }
 
 void sort_worker_t::after_work()
 {
   reader_file.sort_done++;
-  reader_file.sorted_points_pipe.post_event(std::make_pair(std::move(points), std::move(error)));
+  reader_file.sorted_points_pipe.post_event(std::move(sorted));
 }
 
 void sort_worker_t::enqueue(vio::event_loop_t &event_loop, vio::thread_pool_t &thread_pool)
@@ -214,7 +219,7 @@ void sort_worker_t::enqueue(vio::event_loop_t &event_loop, vio::thread_pool_t &t
 
 point_reader_t::point_reader_t(vio::event_loop_t &event_loop, vio::thread_pool_t &thread_pool, attributes_configs_t &attributes_configs, perf_stats_t &perf_stats,
                                vio::event_pipe_t<std::tuple<input_data_id_t, attributes_id_t, dew_converter_header_t>> &input_init_pipe,
-                               vio::event_pipe_t<input_data_id_t> &sub_added, vio::event_pipe_t<std::pair<points_t, dew_error_t>> &sorted_points_pipe, vio::event_pipe_t<input_data_id_t> &done_with_file,
+                               vio::event_pipe_t<input_data_id_t> &sub_added, vio::event_pipe_t<sorted_chunk_t> &sorted_points_pipe, vio::event_pipe_t<input_data_id_t> &done_with_file,
                                vio::event_pipe_t<file_error_t> &file_errors)
   : _event_loop(event_loop)
   , _thread_pool(thread_pool)

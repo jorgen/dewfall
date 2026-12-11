@@ -618,4 +618,98 @@ void sort_points(const tree_config_t &tree_config, attributes_configs_t &attribu
     error.code = -1;
   }
 }
+
+template <typename T, size_t C, typename TARGET>
+static void copy_morton_run(const morton::morton_t<T, C> *source, uint32_t count, const morton::morton192_t &chunk_min, uint8_t *target)
+{
+  auto *target_morton = reinterpret_cast<TARGET *>(target);
+  for (uint32_t i = 0; i < count; i++)
+  {
+    morton::morton192_t world;
+    convert_local_morton_to_world(source[i], chunk_min, world);
+    morton::morton_downcast(world, target_morton[i]);
+  }
+}
+
+template <typename T, size_t C>
+static void cut_morton_run(const points_t &points, uint32_t offset, points_t &piece)
+{
+  const auto *source = static_cast<const morton::morton_t<T, C> *>(points.buffers.buffers[0].data) + offset;
+  auto &header = piece.header;
+  convert_local_morton_to_world(source[0], points.header.morton_min, header.morton_min);
+  convert_local_morton_to_world(source[header.point_count - 1], points.header.morton_min, header.morton_max);
+  header.lod_span = morton::morton_lod(header.morton_min, header.morton_max);
+  header.point_format = {morton_type_from_lod(header.lod_span), dew_components_1};
+
+  const uint32_t size = uint32_t(size_for_format(header.point_format.type, header.point_format.components)) * header.point_count;
+  auto &data = piece.buffers.data.emplace_back(new uint8_t[size]);
+  piece.buffers.buffers.emplace_back(data.get(), size);
+  switch (header.point_format.type)
+  {
+  case dew_type_m32:
+    copy_morton_run<T, C, morton::morton32_t>(source, header.point_count, points.header.morton_min, data.get());
+    break;
+  case dew_type_m64:
+    copy_morton_run<T, C, morton::morton64_t>(source, header.point_count, points.header.morton_min, data.get());
+    break;
+  case dew_type_m128:
+    copy_morton_run<T, C, morton::morton128_t>(source, header.point_count, points.header.morton_min, data.get());
+    break;
+  default:
+    copy_morton_run<T, C, morton::morton192_t>(source, header.point_count, points.header.morton_min, data.get());
+    break;
+  }
+}
+
+std::vector<points_t> split_sorted_points(attributes_configs_t &attributes_configs, points_t &&points, uint32_t max_points)
+{
+  std::vector<points_t> pieces;
+  const uint32_t point_count = points.header.point_count;
+  const uint32_t piece_count = sorted_piece_count(point_count, max_points);
+  if (piece_count == 1)
+  {
+    pieces.push_back(std::move(points));
+    return pieces;
+  }
+
+  pieces.reserve(piece_count);
+  for (uint32_t i = 0; i < piece_count; i++)
+  {
+    const auto begin = uint32_t(uint64_t(point_count) * i / piece_count);
+    const auto end = uint32_t(uint64_t(point_count) * (i + 1) / piece_count);
+    auto &piece = pieces.emplace_back();
+    piece.header = points.header;
+    piece.header.input_id.sub = points.header.input_id.sub + i;
+    piece.header.point_count = end - begin;
+    switch (points.header.point_format.type)
+    {
+    case dew_type_m32:
+      cut_morton_run<uint32_t, 1>(points, begin, piece);
+      break;
+    case dew_type_m64:
+      cut_morton_run<uint64_t, 1>(points, begin, piece);
+      break;
+    case dew_type_m128:
+      cut_morton_run<uint64_t, 2>(points, begin, piece);
+      break;
+    default:
+      cut_morton_run<uint64_t, 3>(points, begin, piece);
+      break;
+    }
+
+    dew_attributes_t attributes;
+    attributes_copy(attributes_configs.get(points.attributes_id), attributes);
+    attributes.attributes[0].type = piece.header.point_format.type;
+    for (size_t n = 1; n < points.buffers.buffers.size(); n++)
+    {
+      const uint32_t stride = uint32_t(size_for_format(attributes.attributes[n].type, attributes.attributes[n].components));
+      const uint32_t size = stride * piece.header.point_count;
+      auto &data = piece.buffers.data.emplace_back(new uint8_t[size]);
+      memcpy(data.get(), static_cast<const uint8_t *>(points.buffers.buffers[n].data) + size_t(begin) * stride, size);
+      piece.buffers.buffers.emplace_back(data.get(), size);
+    }
+    piece.attributes_id = attributes_configs.get_attribute_config_index(std::move(attributes));
+  }
+  return pieces;
+}
 } // namespace dew::converter

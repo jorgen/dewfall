@@ -29,6 +29,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <map>
@@ -74,20 +75,42 @@ struct ply_path_t
 
 struct conversion_t
 {
+  uint64_t buffers_listed = 0;
+  uint64_t buffers_total = 0;
+  uint64_t decompressed_input_bytes = 0;
   dew_converter_conversion_status_t status = dew_conversion_status_error;
   std::string error;
 };
 
 const std::string k_dataset = "ply_test.dew";
 
+uint64_t decompressed_input_bytes(dew_converter_t *converter)
+{
+  const std::string path = "ply_test_stats.json";
+  dew_error_t *error = nullptr;
+  REQUIRE(dew_converter_write_stats(converter, path.c_str(), uint32_t(path.size()), &error));
+  std::string json(1 << 16, '\0');
+  FILE *file = fopen(path.c_str(), "rb");
+  REQUIRE(file != nullptr);
+  json.resize(fread(json.data(), 1, json.size(), file));
+  fclose(file);
+  std::remove(path.c_str());
+  const std::string key = "\"input_bytes\": ";
+  const auto found = json.find(key);
+  REQUIRE(found != std::string::npos);
+  return std::strtoull(json.c_str() + found + key.size(), nullptr, 10);
+}
+
 // Each batch is handed over when the one before it is done.
-conversion_t convert(const std::vector<std::vector<std::string>> &batches, uint32_t node_point_limit = 0, const dew_converter_file_convert_callbacks_t *reader = nullptr)
+conversion_t convert(const std::vector<std::vector<std::string>> &batches, uint32_t node_point_limit = 0, const dew_converter_file_convert_callbacks_t *reader = nullptr, uint64_t read_chunk_bytes = 1)
 {
   std::remove(k_dataset.c_str());
   dew_error_t *create_error = nullptr;
   auto *converter = dew_converter_create(k_dataset.c_str(), k_dataset.size(), dew_open_file_semantics_truncate, &create_error);
   REQUIRE(converter != nullptr);
   conversion_t ret;
+  if (node_point_limit)
+    dew_converter_set_decompressed_cache_bytes(converter, 1);
   dew_converter_runtime_callbacks_t runtime{};
   runtime.error = [](void *user_ptr, const dew_error_t *error) {
     int code = 0;
@@ -102,7 +125,7 @@ conversion_t convert(const std::vector<std::vector<std::string>> &batches, uint3
   if (node_point_limit)
   {
     dew_converter_set_node_point_limit(converter, node_point_limit);
-    dew_converter_set_read_chunk_bytes(converter, 1);
+    dew_converter_set_read_chunk_bytes(converter, read_chunk_bytes);
   }
   // Otherwise the dataset is sealed after the first batch and takes no more.
   if (batches.size() > 1)
@@ -116,6 +139,14 @@ conversion_t convert(const std::vector<std::vector<std::string>> &batches, uint3
     dew_converter_wait_idle(converter);
   }
   ret.status = dew_converter_status(converter);
+  ret.decompressed_input_bytes = decompressed_input_bytes(converter);
+  dew_converter_stats_t stats{};
+  if (dew_converter_get_compression_stats(converter, &stats))
+  {
+    ret.buffers_total = stats.total_buffer_count;
+    for (uint32_t i = 0; i < stats.attribute_count; i++)
+      ret.buffers_listed += stats.attributes[i].buffer_count;
+  }
   dew_converter_destroy(converter);
   return ret;
 }
@@ -308,6 +339,37 @@ TEST_CASE("ply: a file of many nodes and chunks gives back every point once, les
       worst = std::max(worst, std::abs(points.positions[i][n] - expected[n]));
   }
   CHECK(worst < 4e-6); // finer than a float tells apart at 700
+}
+
+TEST_CASE("ply: points in no order are not unpacked over and over")
+{
+  constexpr uint32_t count = 200'000;
+  constexpr uint32_t step = 77'773; // has no factor in common with count, so every index comes once
+  body_t body;
+  for (uint32_t i = 0; i < count; i++)
+  {
+    const uint32_t index = uint32_t(uint64_t(i) * step % count);
+    body.add(float(index % 500)).add(float(index / 500)).add(float(index % 7)).add(int32_t(index));
+  }
+  const ply_path_t ply("ply_scattered.ply", "ply\nformat binary_little_endian 1.0\nelement vertex " + std::to_string(count) +
+                                              "\nproperty float x\nproperty float y\nproperty float z\nproperty int index\n" + k_header_end + body.bytes);
+  const auto conversion = convert({{ply.name}}, 1000, nullptr, 320'000); // ten chunks of twenty nodes each
+  REQUIRE(conversion.status == dew_conversion_status_completed);
+  CHECK(conversion.buffers_listed == conversion.buffers_total);
+  MESSAGE("unpacked ", conversion.decompressed_input_bytes, " of ", body.bytes.size());
+  CHECK(conversion.decompressed_input_bytes < 40 * body.bytes.size());
+
+  const auto points = read_back({"index"});
+  REQUIRE(points.positions.size() == count);
+  std::vector<bool> seen(count);
+  for (size_t i = 0; i < count; i++)
+  {
+    const auto index = uint32_t(points.attributes.at("index").at<int32_t>(i));
+    REQUIRE(!seen[index]);
+    seen[index] = true;
+    REQUIRE(std::abs(points.positions[i][0] - double(index % 500)) < 1e-3);
+    REQUIRE(std::abs(points.positions[i][1] - double(index / 500)) < 1e-3);
+  }
 }
 
 TEST_CASE("ply: very small and very large coordinates are stored as precisely as they are given")
