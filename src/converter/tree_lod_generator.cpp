@@ -208,12 +208,21 @@ struct tree_iterator_t
   std::vector<lod_node_worker_data_t> parents;
 };
 
+static bool is_below(const lod_node_worker_data_t &node, const morton::morton192_t &max_morton)
+{
+  return morton::create_max(int(node.lod), node.node_min) < max_morton;
+}
+
 static void tree_get_work_items(tree_registry_t &tree_cache, storage_handler_t &cache, tree_id_t &tree_id, lod_node_worker_data_t &parent_node, std::vector<lod_tree_worker_data_t> &to_lod,
                                 const morton::morton192_t &max_morton, const morton::morton192_t &already_lod_morton)
 {
   auto tree = tree_cache.get(tree_id);
   assert(tree->morton_min >= parent_node.node_min);
   auto lod_tree_worker_data = make_tree_worker_data(*tree);
+  const auto take_below = [&max_morton](std::vector<lod_node_worker_data_t> &nodes) {
+    std::erase_if(nodes, [&max_morton](const lod_node_worker_data_t &node) { return !is_below(node, max_morton); });
+    return std::move(nodes);
+  };
 
   if (tree->nodes->empty())
     return;
@@ -249,11 +258,13 @@ static void tree_get_work_items(tree_registry_t &tree_cache, storage_handler_t &
       assert(max_from_mins == node_max_debug);
       assert(!(parent_max < node_max_debug));
 #endif
+      const morton::morton192_t node_max = morton::create_max(morton::morton_tree_level_to_lod(tree->magnitude, level), node_min);
+      const bool below = node_max < max_morton;
       {
-        int lod = morton::morton_tree_level_to_lod(tree->magnitude, level);
-        morton::morton192_t node_max = morton::create_max(lod, node_min);
-        // Node's range is not strictly below the done boundary — skip entirely
-        if (!(node_max < max_morton))
+        // A node that reaches the done boundary is not generated, but what is below the boundary inside of
+        // it has to be: the checkpoint after this pass makes every tree that is wholly below it final. So
+        // it is walked through, as the parent of its children, and dropped once they have been (is_below).
+        if (!below && !node)
           continue;
         // Node fully within already-LODed range AND has LOD data — skip but add to parent
         if (node && node_max < already_lod_morton && data.point_count > 0 && data.data.size() == 1)
@@ -266,7 +277,7 @@ static void tree_get_work_items(tree_registry_t &tree_cache, storage_handler_t &
       if (node)
       {
         assert(data.data.size() <= 1);
-        if (data.data.empty())
+        if (data.data.empty() && below)
         {
           data.data.emplace_back(get_next_input_id(tree_cache), offset_in_subset_t(~uint32_t(0)), point_count_t(0));
         }
@@ -276,7 +287,8 @@ static void tree_get_work_items(tree_registry_t &tree_cache, storage_handler_t &
         this_node.id = tree->node_ids[level][tree_skip];
         this_node.lod = uint16_t(morton::morton_tree_level_to_lod(tree->magnitude, level));
         this_node.node_min = node_min;
-        this_node.storage_name = data.data.front().input_id;
+        if (below)
+          this_node.storage_name = data.data.front().input_id;
         this_node.generated_point_count.data = 0;
         int child_count = 0;
         uint16_t parent_node_name = level == 4 ? 0 : this_node.id << 3;
@@ -301,7 +313,7 @@ static void tree_get_work_items(tree_registry_t &tree_cache, storage_handler_t &
 
     if (level > 0)
     {
-      lod_tree_worker_data.nodes[level - 1] = std::move(tree_iterator[buffer_index].parents);
+      lod_tree_worker_data.nodes[level - 1] = take_below(tree_iterator[buffer_index].parents);
     }
     tree_iterator[buffer_index].clear();
     buffer_index = !buffer_index;
@@ -315,8 +327,8 @@ static void tree_get_work_items(tree_registry_t &tree_cache, storage_handler_t &
     auto &parent = parent_buffer[tree_iterator[buffer_index].parent_indecies[to_process_index]];
     tree_get_work_items(tree_cache, cache, subtree_id, parent, to_lod, max_morton, already_lod_morton);
   }
-  lod_tree_worker_data.nodes[4] = std::move(tree_iterator[buffer_index].parents);
-  if (lod_tree_worker_data.nodes[0].size())
+  lod_tree_worker_data.nodes[4] = take_below(tree_iterator[buffer_index].parents);
+  if (std::ranges::any_of(lod_tree_worker_data.nodes, [](const auto &nodes) { return !nodes.empty(); }))
     to_lod.push_back(std::move(lod_tree_worker_data));
 }
 
@@ -1065,6 +1077,13 @@ void tree_lod_generator_t::generate_lods(tree_id_t &tree_id, const morton::morto
   _perf_stats.lod_attrib_map_us.store(0, std::memory_order_relaxed);
   _perf_stats.lod_write_post_us.store(0, std::memory_order_relaxed);
   _perf_stats.lod_worker_us.store(0, std::memory_order_relaxed);
+  // No points have reached a tree: every input failed first. There is nothing to generate, but whoever
+  // started the pass waits for it to finish.
+  if (tree_id.data >= _tree_cache.data.size() || !_tree_cache.data[tree_id.data])
+  {
+    _iterate_workers.post_event();
+    return;
+  }
   std::vector<lod_tree_worker_data_t> to_lod;
   lod_node_worker_data_t fake_parent;
   fake_parent.node_min = _tree_cache.data[tree_id.data]->morton_min;

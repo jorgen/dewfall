@@ -30,6 +30,12 @@
 extern "C" {
 #endif
 
+/* What a file's init callback says about it. A stored position is `value * scale + offset`.
+ *
+ * The positions are the file's first attribute, "xyz", in three components of dew_type_i32, dew_type_r32
+ * or dew_type_r64. For integers min and max have to bound every point, or be -DBL_MAX and DBL_MAX where
+ * the bounds are not known. For floating point they are not used: the converter looks at the values, and
+ * one that is not finite is an error. */
 struct dew_converter_header_t
 {
   uint64_t point_count;

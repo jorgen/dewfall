@@ -25,7 +25,7 @@ Key targets:
   get contiguous per-attribute buffers back. Depends on `dew_core` only — no renderer.
 - `private_interface_unit_tests` — internal unit tests
 - `public_interface_unit_tests` — public API unit tests
-- `dew` — the dewfall CLI: `dew convert` (full LAS/LAZ converter), `dew info` (dataset stats),
+- `dew` — the dewfall CLI: `dew convert` (full LAS/LAZ/PLY converter), `dew info` (dataset stats),
   `dew extract` (octree inspection + attribute extraction), `dew copy` (dataset copy/migration,
   also migrates pre-rename magics), `dew laz` (LAS/LAZ header/VLR/point introspection),
   `dew query` (points inside a world-space box, as CSV or raw buffers)
@@ -141,6 +141,7 @@ Input Files → Reader (byte-targeted chunks, default 64 MiB / ≤8M pts)
 |------|------|
 | `processor.hpp/cpp` | Central orchestrator. Event-driven threading with event pipes, thread pool, and 1GB read/sort memory budget for backpressure. |
 | `reader.hpp/cpp` | `get_data_worker_t` calls user's `convert_data` callback in chunks sized to `read_chunk_byte_target` (default 64 MiB, clamped to [node_point_limit, 8M] points). `sort_worker_t` takes unsorted output and feeds it to the sorter. |
+| `builtin_file_convert_callbacks.*` | `dew_builtin_callbacks()`, the default file callbacks: picks the LAS/LAZ (`laszip_file_convert_callbacks`) or PLY (`ply_file_convert_callbacks`) reader per file. PLY has no bounds or scale in its header, so its `pre_init` reads the points once for both; its positions reach the sorter as r32/r64. |
 | `sorter.hpp/cpp` | Transforms XYZ coordinates to Morton192 codes (Z-order curve), sorts index array by morton value, reorders all attribute buffers to match. Determines LOD span from morton min/max. |
 | `morton.hpp` | Morton code types (32/64/128/192-bit), encode/decode, LOD calculation, bitwise ops. |
 | `tree.hpp/cpp` | Sparse octree. Each `tree_t` has 5 LOD levels with child bitmasks, skip arrays, and node IDs. Points routed to children by morton code. `tree_registry_t` manages all trees. Serialize/deserialize for persistence. |
@@ -291,6 +292,7 @@ Files in `src/converter/` that bridge converter and renderer:
 `examples/renderer/` contains a full OpenGL implementation:
 - `gl_renderer.h/cpp` — implements all renderer callbacks (create/init/modify/destroy buffer), dispatches draw groups to per-type handler classes (gl_aabb_handler, gl_flat_points_handler, gl_dyn_points_handler, etc.)
 - `renderer_example.cpp` — the viewer: one window on the vio loop, drawn by vui's toolkit (`vui::ui`). The program makes the GL context (4.1 core) and lends it to the toolkit (`ui::run_config_t::gl_context`); the scene is drawn by `gl_renderer` into a framebuffer texture once per presented toolkit frame (`run_config_t::on_stats`) and shown with `ui::texture_t`; the controls are in a `ui::drawer_t` over the scene's left edge. The toolkit leaves its own GL state behind, so `viewer_t::frame` sets everything the scene depends on each frame. The toolkit presents; nothing here draws to the window. `<dew/dewpp.hpp>` is included before glad because `<windows.h>`'s `near`/`far` macros erase the wrapper's fields.
+- `ply_import.h` — opening a `.ply`: converts it to a temporary `.dew` on the converter's threads, which the viewer then opens like any other and deletes when done
 - `slider.h` — the example's own slider widget (vui has none yet)
 
 Pattern for implementing a custom renderer:

@@ -212,7 +212,7 @@ uint64_t parse_byte_size(const char *str)
 
 void print_convert_usage()
 {
-  fmt::print(stderr, "Usage: dew convert [options] <input.las|laz> [more inputs ...]\n\n");
+  fmt::print(stderr, "Usage: dew convert [options] <input.las|laz|ply> [more inputs ...]\n\n");
   fmt::print(stderr, "Convert point cloud input into a .dew dataset -- a local packed file or, with a cloud\n");
   fmt::print(stderr, "URL, uploaded incrementally while the conversion runs.\n\n");
   fmt::print(stderr, "Options:\n");

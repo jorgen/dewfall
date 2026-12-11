@@ -25,6 +25,7 @@
 #include "include/glad/glad.h"
 
 #include "gl_renderer.h"
+#include "ply_import.h"
 #include "slider.h"
 
 #include <vio/event_loop.h>
@@ -47,6 +48,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <ranges>
@@ -66,6 +68,8 @@ using namespace std::chrono_literals;
 // region come from the connection string (semicolon-separated key=value; see vio connection_string.h),
 // e.g. "anonymous=true;region=eu-north-1" for a public S3 bucket, or "account=...;account_key=..." /
 // "account=...;sas=..." for Azure.
+//
+// A local .ply file will do as well: it is converted first, for as long as it is shown (ply_import.h).
 //
 // CLI: renderer_example [url] [connection]. With no arguments the open form is pre-filled with a
 // public sample dataset; a url on the command line loads straight away.
@@ -167,6 +171,10 @@ void wait_for_aabb(dew_converter_data_source_t *source, dew_aabb_t &out)
   memcpy(out.max, state.aabb_max, sizeof(state.aabb_max));
 }
 
+// The range of settings_t::point_world_size.
+constexpr float k_smallest_point = 0.0001f;
+constexpr float k_largest_point = 1.0f;
+
 // Everything the panel sets. The panel writes viewer_t::wanted; the scene applies what differs
 // from what it last applied.
 struct settings_t
@@ -265,10 +273,15 @@ public:
   {
     _error.clear();
   }
-  // The URL of the open that is queued, or nullptr.
+  // The URL of the open that is queued or whose file is being converted, or nullptr.
   [[nodiscard]] const std::string *opening() const
   {
-    return _request ? &_request->url : nullptr;
+    return _import ? &_import->source() : _request ? &_request->url : nullptr;
+  }
+  // For how many seconds the file that is to be shown has been converting, if one is.
+  [[nodiscard]] std::optional<int> converting() const
+  {
+    return _import ? std::optional<int>(_import->seconds()) : std::nullopt;
   }
   // The scene's picture, for a ui::texture_t. It is drawn through a framebuffer object, so its
   // bottom row comes first: shown with a source of negative height. Empty until the first frame.
@@ -318,11 +331,37 @@ public:
     glBindFramebuffer(GL_FRAMEBUFFER, _framebuffer);
     glViewport(0, 0, size.width, size.height);
 
-    if (_request && _frame_number >= _request->not_before)
+    if (_import)
+    {
+      // What is shown stays, and can be moved about in, until there is something to show instead.
+      const auto state = _import->poll();
+      if (state != ply_import_t::state_t::running)
+      {
+        auto import = std::move(_import);
+        if (state == ply_import_t::state_t::failed)
+        {
+          _error = import->error();
+          fmt::print(stderr, "Failed to convert '{}': {}\n", import->source(), _error);
+        }
+        else if (open(import->dataset(), {}, import->source()))
+        {
+          _shown_import = std::move(import);
+        }
+      }
+    }
+    else if (_request && _frame_number >= _request->not_before)
     {
       const request_t request = std::move(*_request);
       _request.reset();
-      open(request.url, request.connection);
+      if (ply_import_t::is_ply(request.url))
+      {
+        _error.clear();
+        _import = std::make_unique<ply_import_t>(request.url);
+      }
+      else if (open(request.url, request.connection, request.url))
+      {
+        _shown_import.reset();
+      }
     }
 
     if (!_points)
@@ -506,10 +545,19 @@ private:
     _size = size;
     // What the scene draws is already encoded for the screen, which is how a plain RGBA8 is read.
     _picture = ui::gl_texture(_color, GL_RGBA8);
-    dew_camera_set_perspective(_camera.handle(), 45, size.width, size.height, 0.1, 100000);
+    set_perspective();
     if (_points)
       dew_converter_data_source_set_viewport(_points.handle(), size.width, size.height);
     return true;
+  }
+
+  // The depth range fits datasets from some metres to kilometres across. One that is smaller than that
+  // (an object, in metres) or larger (a scene, in millimetres) gets a range of its own size.
+  void set_perspective()
+  {
+    const double across = _points ? diagonal(_aabb) : 0.0;
+    const double nearest = across > 0.0 ? std::min(0.1, across / 1000.0) : 0.1;
+    dew_camera_set_perspective(_camera.handle(), 45, _size.width, _size.height, nearest, std::max(100000.0, across * 10.0));
   }
 
   // Take the dataset's sources out of the renderer. This has to come BEFORE they are destroyed:
@@ -530,12 +578,13 @@ private:
       dew_renderer_remove_data_source(_renderer.handle(), dew_origin_anchor_data_source_get(_origin_anchor.handle()));
   }
 
-  // Show a dataset: the first one, or another in place of the one shown.
+  // Show a dataset: the first one, or another in place of the one shown. `name` is what it is called in
+  // the controls: its url, or the file it was converted from.
   //
   // Everything downstream of the data source is rebuilt, not just the source: the attribute list,
   // the extent (which the environment grid, the gizmo and the camera framing are derived from) and
   // the arcball centre all belong to the dataset.
-  bool open(const std::string &url, std::string connection)
+  bool open(const std::string &url, std::string connection, const std::string &name)
   {
     // A public S3 bucket takes no credentials; default the connection to anonymous when the user left the
     // field empty. Azure and private buckets need an explicit connection string.
@@ -555,7 +604,7 @@ private:
       return false;
     }
     _error.clear();
-    _url = url;
+    _url = name;
     _connection = std::move(connection);
 
     detach_dataset();
@@ -577,11 +626,15 @@ private:
     wanted.attribute = pick_default_attribute(_attribute_names);
     if (!_attribute_names.empty())
     {
-      auto &name = _attribute_names[size_t(wanted.attribute)];
-      dew_converter_data_set_rendered_attribute(source, name.c_str(), uint32_t(name.size()));
+      auto &attribute = _attribute_names[size_t(wanted.attribute)];
+      dew_converter_data_set_rendered_attribute(source, attribute.c_str(), uint32_t(attribute.size()));
     }
 
     wait_for_aabb(source, _aabb);
+    set_perspective();
+    // A PLY file can be in any unit, so the size its points are drawn at goes by how large it is.
+    if (ply_import_t::is_ply(name))
+      wanted.point_world_size = std::clamp(float(diagonal(_aabb) / 2000.0), k_smallest_point, k_largest_point);
 
     _ground_z = _aabb.min[2];
     const double grid_size = std::max({_aabb.max[0] - _aabb.min[0], _aabb.max[1] - _aabb.min[1]}) / 10.0;
@@ -629,7 +682,7 @@ private:
       _axis_gizmo = std::move(*axis_gizmo);
       dew_renderer_add_data_source(_renderer.handle(), dew_axis_gizmo_data_source_get(_axis_gizmo.handle()));
     }
-    if (auto origin_anchor = dewpp::origin_anchor_data_source_t::create(_renderer, center, 1.0))
+    if (auto origin_anchor = dewpp::origin_anchor_data_source_t::create(_renderer, center, std::min(1.0, diagonal(_aabb) * 0.02)))
     {
       _origin_anchor = std::move(*origin_anchor);
       dew_renderer_add_data_source(_renderer.handle(), dew_origin_anchor_data_source_get(_origin_anchor.handle()));
@@ -710,6 +763,10 @@ private:
   dewpp::renderer_t _renderer;
   dewpp::camera_t _camera;
   std::optional<gl_renderer> _gl;
+  // The file that is being converted, and the one that was and is shown: its dataset goes with it, so it
+  // is let go after the source that reads it.
+  std::unique_ptr<ply_import_t> _import;
+  std::unique_ptr<ply_import_t> _shown_import;
   dewpp::converter_data_source_t _points;
   dewpp::environment_data_source_t _environment;
   dewpp::arcball_t _arcball;
@@ -944,7 +1001,7 @@ public:
     // "Open other..." so a URL that is not one of the presets does not mean restarting.
     if (_form || !loaded)
     {
-      rows.push_back(ui::label({.text = wrapped("A local .dew file, or a cloud object store:", wrap) + "\n  s3://bucket/prefix\n  az://container/prefix", .muted = true}));
+      rows.push_back(ui::label({.text = wrapped("A local .dew or .ply file, or a cloud object store:", wrap) + "\n  s3://bucket/prefix\n  az://container/prefix", .muted = true}));
       // As many columns as the fixed-width font fits in the room, less the field's own edges.
       const float cell = ui::monospace_font().cell_metrics(ui::theme().mono_size).width;
       const int columns = std::max(12, int(float(room - 28) / std::max(cell, 1.0f)));
@@ -957,7 +1014,9 @@ public:
       buttons.push_back(button(_cancel, {.label = loaded ? "Cancel" : "Quit"}));
       rows.push_back(flow(std::move(buttons), room));
     }
-    if (opening)
+    if (const auto converting = _viewer->converting())
+      rows.push_back(ui::label({.text = wrapped(fmt::format("Converting {} ... {} s", *opening, *converting), wrap), .muted = true}));
+    else if (opening)
       rows.push_back(ui::label({.text = wrapped("Opening " + *opening + " ...", wrap), .muted = true}));
     else if (!_viewer->error().empty())
       rows.push_back(ui::label({.text = "Failed to open:\n" + wrapped(_viewer->error(), wrap), .color = k_failed}));
@@ -989,8 +1048,8 @@ public:
         under("Max in-flight IO", ui::mount(_in_flight, {.value = float(now.max_in_flight_io), .min = 8.0f, .max = 512.0f, .width = room}), fmt::format("{}", now.max_in_flight_io)));
       rows.push_back(ui::mount(_bounding_boxes, {.label = "Show bounding boxes", .checked = now.show_bounding_boxes}));
       rows.push_back(ui::mount(_debug_transitions, {.label = "Debug transitions", .checked = now.debug_transitions}));
-      rows.push_back(under("Point world size", ui::mount(_point_size, {.value = now.point_world_size, .min = 0.001f, .max = 1.0f, .logarithmic = true, .width = room}),
-                           fmt::format("{:.3f}", now.point_world_size)));
+      rows.push_back(under("Point world size", ui::mount(_point_size, {.value = now.point_world_size, .min = k_smallest_point, .max = k_largest_point, .logarithmic = true, .width = room}),
+                           fmt::format("{:.4f}", now.point_world_size)));
       rows.push_back(under("LOD scale base", ui::mount(_lod_base, {.value = now.lod_scale_base, .min = 1.0f, .max = 5.0f, .width = room}), fmt::format("{:.1f}", now.lod_scale_base)));
 
       const stats_t &stats = _viewer->stats();
@@ -1159,7 +1218,7 @@ private:
   // is open. A local file carries no credentials, so the connection is cleared.
   ui::behaviour_t browse(ui::scope_t &scope)
   {
-    auto paths = co_await ui::file_dialog(scope.window(), {.mode = vui::file_dialog_mode_t::open, .title = "Open a dewfall dataset", .filters = {{"Dewfall files", {"*.dew"}}}});
+    auto paths = co_await ui::file_dialog(scope.window(), {.mode = vui::file_dialog_mode_t::open, .title = "Open a point cloud", .filters = {{"Point clouds", {"*.dew", "*.ply"}}, {"Dewfall files", {"*.dew"}}, {"PLY files", {"*.ply"}}}});
     if (paths && !paths->empty())
     {
       _url_text = paths->front();

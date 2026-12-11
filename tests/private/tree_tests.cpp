@@ -1144,6 +1144,83 @@ static auto bucket_op(vio::event_loop_t &loop, F &&f)
   return fut.get();
 }
 
+TEST_CASE("a partial LOD pass generates everything in the trees it makes final")
+{
+  tree_test_infrastructure test_util(256);
+
+  std::mutex sync_mutex;
+  std::condition_variable sync_cv;
+  int checkpoints_seen = 0;
+  int inputs_done = 0;
+  test_util.on_index_written = [&] {
+    std::lock_guard<std::mutex> lock(sync_mutex);
+    checkpoints_seen++;
+    sync_cv.notify_all();
+  };
+  vio::event_pipe_t<dew::core::input_data_id_t> done_input(test_util.event_loop, std::function<void(dew::core::input_data_id_t &&)>([&](dew::core::input_data_id_t &&) {
+    std::lock_guard<std::mutex> lock(sync_mutex);
+    inputs_done++;
+    sync_cv.notify_all();
+  }));
+
+  dew::converter::tree_handler_t tree_handler(test_util.worker_thread_pool, test_util.cache_file_handler, test_util.attributes_config, test_util.perf_stats, done_input);
+  tree_handler.set_tree_initialization_config(test_util.tree_config);
+  tree_handler.set_tree_initialization_node_point_limit(256);
+
+  // The first input is dense enough in the root's first sub-tree for that one to have a hierarchy of its
+  // own. The second makes the root reach past the watermark, as every root does in a partial pass.
+  const uint64_t sub_tree_max = (uint64_t(1) << (3 * 5)) - 1;
+  const uint64_t full_max = (uint64_t(1) << (2 * 3 * 5)) - 1;
+  const uint64_t mid = full_max / 2;
+  auto batch1 = create_points(test_util, 0, sub_tree_max, 4000);
+  auto batch2 = create_points(test_util, mid, full_max, 256);
+  for (auto *batch : {&batch1, &batch2})
+  {
+    auto header = batch->header;
+    auto locations = batch->locations;
+    tree_handler.add_points(std::move(header), std::move(batch->attribute_id), std::move(locations));
+  }
+  {
+    std::unique_lock<std::mutex> lock(sync_mutex);
+    sync_cv.wait(lock, [&] { return inputs_done == 2; });
+  }
+
+  // Interior nodes without points, over the trees in the final state. Also counts those trees.
+  const auto count_missing = [&](int &final_trees) {
+    int missing = 0;
+    final_trees = 0;
+    auto &registry = tree_handler.tree_registry();
+    for (auto &tree : registry.data)
+    {
+      if (!tree || registry.tree_state[tree->id.data] != uint8_t(dew::core::tree_state_t::final))
+        continue;
+      final_trees++;
+      for (int level = 0; level < 5; level++)
+        for (size_t i = 0; i < tree->nodes[level].size(); i++)
+          missing += tree->nodes[level][i] && (tree->data[level][i].data.empty() || tree->data[level][i].point_count == 0);
+    }
+    return missing;
+  };
+  const auto run_pass = [&](const dew::core::morton::morton192_t &watermark, int checkpoint) {
+    tree_handler.generate_lod(watermark);
+    std::unique_lock<std::mutex> lock(sync_mutex);
+    sync_cv.wait(lock, [&] { return checkpoints_seen == checkpoint; });
+  };
+
+  int final_trees = 0;
+  dew::core::morton::morton192_t watermark = {};
+  watermark.data[0] = mid;
+  run_pass(watermark, 1);
+  CHECK(count_missing(final_trees) == 0);
+  CHECK(final_trees == 1);
+
+  // And then has nothing left to write in them, which is asserted where it would be.
+  memset(&watermark, 0xFF, sizeof(watermark));
+  run_pass(watermark, 2);
+  CHECK(count_missing(final_trees) == 0);
+  CHECK(final_trees == int(tree_handler.tree_registry().data.size()));
+}
+
 TEST_CASE("bucket upload end-to-end: bands, packs, manifests, completion" * doctest::test_suite("[upload]"))
 {
   tree_test_infrastructure test_util(256);

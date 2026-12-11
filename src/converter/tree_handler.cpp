@@ -28,6 +28,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
 
 #ifdef __EMSCRIPTEN__
 #include <emscripten/emscripten.h>
@@ -326,6 +327,18 @@ void tree_handler_t::set_tree_initialization_scale(double scale)
   std::unique_lock<std::mutex> lock(_configuration_mutex);
   assert(!_configuration_initialized);
   _pre_init_tree_config.scale = scale;
+}
+
+void tree_handler_t::lower_tree_initialization_offset(const double (&min)[3])
+{
+  std::unique_lock<std::mutex> lock(_configuration_mutex);
+  assert(!_configuration_initialized);
+  for (int i = 0; i < 3; i++)
+  {
+    // Twice as far out, and a whole number so that the stored positions stay on the grid of the scale.
+    if (min[i] < _pre_init_tree_config.offset[i])
+      _pre_init_tree_config.offset[i] = std::floor(min[i] * 2.0);
+  }
 }
 
 void tree_handler_t::set_tree_initialization_node_point_limit(uint32_t limit)

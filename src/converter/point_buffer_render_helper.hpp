@@ -92,10 +92,11 @@ inline std::shared_ptr<uint8_t[]> normalize_attribute_to_float(const void *data,
   return result;
 }
 
-// Whether an attribute needs the [min,max] contrast stretch. u16x3 (packed RGB) is drawn GL-normalized as-is.
+// Whether an attribute needs the [min,max] contrast stretch. u8x3 and u16x3 (packed RGB) are drawn GL-normalized
+// as-is: stretched, a dark scan would come out bright.
 inline bool attribute_should_normalize(dew_type_t type, dew_components_t components, double attr_min, double attr_max)
 {
-  return (attr_min < attr_max) && !(type == dew_type_u16 && components == dew_components_3);
+  return (attr_min < attr_max) && !((type == dew_type_u8 || type == dew_type_u16) && components == dew_components_3);
 }
 
 // Draw count for a coarse->fine LOD-ordered node: the prefix down to the finest level its nearest point needs,

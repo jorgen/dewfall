@@ -18,7 +18,7 @@
 #pragma once
 
 #include <dew/converter/converter.h>
-#include <dew/converter/laszip_file_convert_callbacks.h>
+#include <dew/converter/builtin_file_convert_callbacks.h>
 #include <dew/error.h>
 
 #include <string>
@@ -35,7 +35,7 @@ struct dew_converter_t
   {
     if (semantics == dew_open_file_semantics_read_only)
       return;
-    processor.set_converter_callbacks(dew_laszip_callbacks());
+    processor.set_converter_callbacks(dew_builtin_callbacks());
     if (error.code != 0)
       return;
     error = processor.upgrade_to_write(semantics == dew_converter_open_file_semantics_t::dew_open_file_semantics_truncate);

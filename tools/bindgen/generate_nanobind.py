@@ -46,6 +46,7 @@ _CUSTOM_CLASS_SNIPPETS = {
         "Converter",
         "dewpy::bind_set_file_converter_callbacks(cls, m);",
     ),
+    "dew_builtin_callbacks": ("Converter", "dewpy::bind_use_builtin_callbacks(cls);"),
     "dew_laszip_callbacks": ("Converter", "dewpy::bind_use_laszip_callbacks(cls);"),
     # add_data_for_attribute is py.skip (a bare const void* is not a safe Python parameter); the shim
     # binds a numpy-aware version. It takes over add_attribute too, to record the declared type that
