@@ -1077,6 +1077,13 @@ void tree_lod_generator_t::generate_lods(tree_id_t &tree_id, const morton::morto
   _perf_stats.lod_attrib_map_us.store(0, std::memory_order_relaxed);
   _perf_stats.lod_write_post_us.store(0, std::memory_order_relaxed);
   _perf_stats.lod_worker_us.store(0, std::memory_order_relaxed);
+  // No points have reached a tree: every input failed first. There is nothing to generate, but whoever
+  // started the pass waits for it to finish.
+  if (tree_id.data >= _tree_cache.data.size() || !_tree_cache.data[tree_id.data])
+  {
+    _iterate_workers.post_event();
+    return;
+  }
   std::vector<lod_tree_worker_data_t> to_lod;
   lod_node_worker_data_t fake_parent;
   fake_parent.node_min = _tree_cache.data[tree_id.data]->morton_min;

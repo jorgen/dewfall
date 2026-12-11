@@ -81,7 +81,7 @@ struct conversion_t
 const std::string k_dataset = "ply_test.dew";
 
 // Each batch is handed over when the one before it is done.
-conversion_t convert(const std::vector<std::vector<std::string>> &batches, uint32_t node_point_limit = 0)
+conversion_t convert(const std::vector<std::vector<std::string>> &batches, uint32_t node_point_limit = 0, const dew_converter_file_convert_callbacks_t *reader = nullptr)
 {
   std::remove(k_dataset.c_str());
   dew_error_t *create_error = nullptr;
@@ -97,6 +97,8 @@ conversion_t convert(const std::vector<std::vector<std::string>> &batches, uint3
     static_cast<conversion_t *>(user_ptr)->error.assign(message, size);
   };
   dew_converter_set_runtime_callbacks(converter, runtime, &ret);
+  if (reader)
+    dew_converter_set_file_converter_callbacks(converter, *reader);
   if (node_point_limit)
   {
     dew_converter_set_node_point_limit(converter, node_point_limit);
@@ -351,6 +353,46 @@ TEST_CASE("ply: a later file below the dataset's range is an error, not garbage"
   REQUIRE(points.positions.size() == 2);
   (void)points.find({1.0, 2.0, 3.0});
   (void)points.find({-50000.0, 2.0, 3.0});
+}
+
+// Both fail after the file was opened, so it counts as read, and neither puts a point in the dataset: the
+// LOD pass that the end of the read starts has no tree to work on.
+TEST_CASE("converter: an input that fails before its first point ends the conversion with its error")
+{
+  dew_converter_file_convert_callbacks_t reader{};
+  reader.pre_init = [](const char *, size_t, dew_error_t **) { return dew_converter_file_pre_init_info_t{}; };
+  reader.init = [](const char *, size_t, dew_converter_header_t *header, dew_attributes_t *attributes, void **, dew_error_t **) {
+    *header = {};
+    header->point_count = 1;
+    std::fill_n(header->scale, 3, 1.0);
+    dew_attributes_add_attribute(attributes, DEW_ATTRIBUTE_XYZ, uint32_t(strlen(DEW_ATTRIBUTE_XYZ)), dew_type_r32, dew_components_3);
+  };
+  reader.destroy_user_ptr = [](void *) {};
+
+  SUBCASE("the reader reports an error")
+  {
+    reader.convert_data = [](void *, const dew_converter_header_t *, const dew_attribute_t *, uint32_t, uint32_t, dew_blob_t *, uint32_t, uint32_t *points_read, uint8_t *done, dew_error_t **error) {
+      *points_read = 0;
+      *done = 1;
+      *error = dew_error_create();
+      dew_error_set_info(*error, 1, "broken on purpose", strlen("broken on purpose"));
+    };
+    const auto conversion = convert({{"input"}}, 0, &reader);
+    CHECK(conversion.status == dew_conversion_status_error);
+    CHECK(conversion.error == "broken on purpose");
+  }
+  SUBCASE("the points cannot be sorted")
+  {
+    reader.convert_data = [](void *, const dew_converter_header_t *, const dew_attribute_t *, uint32_t, uint32_t, dew_blob_t *buffers, uint32_t, uint32_t *points_read, uint8_t *done, dew_error_t **) {
+      const float position[3] = {1.0f, std::numeric_limits<float>::quiet_NaN(), 3.0f};
+      memcpy(buffers[0].data, position, sizeof(position));
+      *points_read = 1;
+      *done = 1;
+    };
+    const auto conversion = convert({{"input"}}, 0, &reader);
+    CHECK(conversion.status == dew_conversion_status_error);
+    CHECK(conversion.error == "A position is not a finite number.");
+  }
 }
 
 TEST_CASE("ply: files that cannot be converted say why")
