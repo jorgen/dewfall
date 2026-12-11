@@ -181,20 +181,8 @@ std::unique_ptr<uint8_t[]> make_destination_morton(const std::vector<merge_entry
 
 namespace
 {
-// Leaf collapse, measured. It was entirely uninstrumented while its cost was being reported as part
-// of LOD generation -- the pass clock started before collapse and only stopped after LOD, so every
-// "LOD is 93% of the conversion" statement actually covered both. Set DEW_DEBUG_LOD to print this
-// alongside the LOD probe; the counters are cumulative over the run.
-struct collapse_probe_t
-{
-  std::atomic<uint64_t> jobs{0};
-  std::atomic<uint64_t> read_us{0};    // reading every source subset's blob: blocking, on a pool thread
-  std::atomic<uint64_t> merge_us{0};   // the k-way merge (a stable_sort over all subsets' entries)
-  std::atomic<uint64_t> attrib_us{0};  // scattering source attributes into the merged unit
-  std::atomic<uint64_t> total_us{0};
-  std::atomic<uint64_t> entries{0};    // total merge entries, i.e. (chunk x leaf) subset incidences
-};
-collapse_probe_t g_collapse_probe;
+// Set DEW_DEBUG_LOD to print what leaf collapse costs, alongside the LOD probe. The counters are in
+// perf_stats_t, cumulative over the run.
 const bool g_collapse_probe_on = std::getenv("DEW_DEBUG_LOD") != nullptr;
 
 struct collapse_scoped_us_t
