@@ -51,6 +51,10 @@ DEW_RENDER_EXPORT void dew_arcball_pan_ground(struct dew_arcball_t *arcball, flo
 DEW_RENDER_EXPORT void dew_arcball_dolly(struct dew_arcball_t *arcball, float normalized_dz);
 DEW_RENDER_EXPORT void dew_arcball_zoom(struct dew_arcball_t *arcball, float normalized_zoom);
 DEW_RENDER_EXPORT void dew_arcball_set_up_axis(struct dew_arcball_t *arcball, const double up[3]);
+/* Orbit in the plane through `center` that `up` is the normal of, whichever way it is tilted. The eye stays where it is
+ * and turns to look at the center; looking straight at the plane, it moves by as little as it takes not to. What
+ * dew_arcball_reset goes back to stays the same. */
+DEW_RENDER_EXPORT void dew_arcball_set_plane(struct dew_arcball_t *arcball, const double center[3], const double up[3]);
 DEW_RENDER_EXPORT void dew_arcball_get_up_axis(struct dew_arcball_t *arcball, double up[3]);
 DEW_RENDER_EXPORT void dew_arcball_get_center(struct dew_arcball_t *arcball, double center[3]);
 

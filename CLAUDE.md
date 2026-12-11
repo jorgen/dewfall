@@ -301,6 +301,9 @@ coarse-to-fine order that has one point per such cell.
 - `renderer_example.cpp` — the viewer: one window on the vio loop, drawn by vui's toolkit (`vui::ui`). The program makes the GL context (4.1 core) and lends it to the toolkit (`ui::run_config_t::gl_context`); the scene is drawn by `gl_renderer` into a framebuffer texture once per presented toolkit frame (`run_config_t::on_stats`) and shown with `ui::texture_t`; the controls are in a `ui::drawer_t` over the scene's left edge. The toolkit leaves its own GL state behind, so `viewer_t::frame` sets everything the scene depends on each frame. The toolkit presents; nothing here draws to the window. `<dew/dewpp.hpp>` is included before glad because `<windows.h>`'s `near`/`far` macros erase the wrapper's fields.
 - `ply_import.h` — opening a `.ply`: converts it to a temporary `.dew` on the converter's threads, which the viewer then opens like any other and deletes when done
 - `slider.h` — the example's own slider widget (vui has none yet)
+- `plane_fit.h` — a least squares plane that ignores what is far off it. "Camera plane" in the viewer shows the plane
+  the arcball orbits in (`gl_renderer::draw_plane`); picking an area there reads the depths of the points drawn in it
+  (`viewer_t::orbit_points_in`), fits a plane to those and hands it to `dew_arcball_set_plane`
 
 Pattern for implementing a custom renderer:
 1. Create `dew_renderer_callbacks_t` with your graphics API's buffer/texture lifecycle functions

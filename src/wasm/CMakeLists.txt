@@ -96,6 +96,8 @@ cmrc_add_resource_library(dew_render_wasm_shaders ALIAS dew_render_wasm::shaders
     ${_examples}/shaders/dynpoints_crossfade.vert
     ${_examples}/shaders/node_bbox.vert
     ${_examples}/shaders/node_bbox.frag
+    ${_examples}/shaders/plane.vert
+    ${_examples}/shaders/plane.frag
     ${_examples}/shaders/axis_gizmo.vert
     ${_examples}/shaders/axis_gizmo.frag
     ${_examples}/shaders/origin_anchor.vert

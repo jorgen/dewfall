@@ -179,6 +179,11 @@ public:
 
   void set_up_axis(const std::array<double, 3> & up) const;
 
+  //  Orbit in the plane through `center` that `up` is the normal of, whichever way it is tilted. The eye stays where it is
+  //  and turns to look at the center; looking straight at the plane, it moves by as little as it takes not to. What
+  //  dew_arcball_reset goes back to stays the same.
+  void set_plane(const std::array<double, 3> & center, const std::array<double, 3> & up) const;
+
   std::array<double, 3> get_up_axis() const;
 
   std::array<double, 3> get_center() const;
@@ -370,6 +375,11 @@ inline void arcball_t::zoom(float normalized_zoom) const
 inline void arcball_t::set_up_axis(const std::array<double, 3> & up) const
 {
   dew_arcball_set_up_axis(_handle, up.data());
+}
+
+inline void arcball_t::set_plane(const std::array<double, 3> & center, const std::array<double, 3> & up) const
+{
+  dew_arcball_set_plane(_handle, center.data(), up.data());
 }
 
 inline std::array<double, 3> arcball_t::get_up_axis() const

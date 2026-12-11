@@ -25,6 +25,7 @@
 #include "include/glad/glad.h"
 
 #include "gl_renderer.h"
+#include "plane_fit.h"
 #include "ply_import.h"
 #include "slider.h"
 
@@ -48,6 +49,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -181,6 +184,8 @@ struct settings_t
 {
   // The camera's controller: an arcball, or else FPS.
   bool arcball = true;
+  // Show the plane the arcball orbits in, and the controls that turn it.
+  bool show_plane = false;
   bool render_points = true;
   int attribute = 0;
   float screen_fraction_threshold = 0.65f;
@@ -214,6 +219,12 @@ struct stats_t
   int frames_per_second = 0;
 };
 
+// A part of the scene's box, in fractions of it from its top left.
+struct area_t
+{
+  double left = 0, top = 0, right = 0, bottom = 0;
+};
+
 struct held_buttons_t
 {
   bool left = false;
@@ -243,6 +254,8 @@ public:
   bool collect_timings = false;
   // Pixels at the picture's left edge that the controls are drawn over.
   int covered_left = 0;
+  // The next drag over the scene picks an area rather than turning the camera.
+  bool picking = false;
 
   [[nodiscard]] bool loaded() const
   {
@@ -298,6 +311,44 @@ public:
   [[nodiscard]] const ui::native_texture_t &picture() const
   {
     return _picture;
+  }
+
+  // Orbit in the average plane of the points seen in `area`: at the next frame, which has the GL context to look for
+  // them with.
+  void orbit_area(const area_t &area)
+  {
+    _orbit_area = area;
+  }
+  // Orbit in the level plane again, around the same center.
+  void orbit_level()
+  {
+    if (!_arcball)
+      return;
+    double center[3];
+    const double z_up[3] = {0.0, 0.0, 1.0};
+    dew_arcball_get_center(_arcball.handle(), center);
+    dew_arcball_set_plane(_arcball.handle(), center, z_up);
+    _fitted.reset();
+    _orbit_error.clear();
+  }
+  // How many degrees the plane the camera orbits in is off level.
+  [[nodiscard]] double orbit_tilt() const
+  {
+    double up[3] = {0.0, 0.0, 1.0};
+    if (_arcball)
+      dew_arcball_get_up_axis(_arcball.handle(), up);
+    const double length = std::sqrt(up[0] * up[0] + up[1] * up[1] + up[2] * up[2]);
+    return std::acos(std::clamp(std::abs(up[2]) / length, 0.0, 1.0)) * 180.0 / 3.14159265358979323846;
+  }
+  // The plane of the area that was picked last, if the camera orbits in it.
+  [[nodiscard]] const std::optional<fitted_plane_t> &fitted() const
+  {
+    return _fitted;
+  }
+  // Why the last area gave no plane; empty when it did.
+  [[nodiscard]] const std::string &orbit_error() const
+  {
+    return _orbit_error;
   }
 
   // Open a dataset, in place of the one shown if there is one. Opening blocks until the dataset's
@@ -383,6 +434,8 @@ public:
     }
 
     apply_settings();
+    if (_orbit_area)
+      orbit_points_in(*std::exchange(_orbit_area, std::nullopt));
 
     if (_arcball)
     {
@@ -396,6 +449,15 @@ public:
 
     _gl->inset_left = covered_left;
     _gl->draw(clear(int(clear::color) | int(clear::depth)), _size.width, _size.height);
+    if (_arcball && wanted.show_plane)
+    {
+      double center[3], up[3], eye[3];
+      dew_arcball_get_center(_arcball.handle(), center);
+      dew_arcball_get_up_axis(_arcball.handle(), up);
+      dew_camera_get_eye(_camera.handle(), eye);
+      // As large on the screen at any distance.
+      _gl->draw_plane(center, up, std::hypot(eye[0] - center[0], eye[1] - center[1], eye[2] - center[2]) * 0.35);
+    }
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
     {
@@ -571,6 +633,111 @@ private:
     dew_camera_set_perspective(_camera.handle(), 45, _size.width, _size.height, nearest, std::max(100000.0, across * 10.0));
   }
 
+  // The depths in front of each pixel of a part of the picture, bottom row first, with only the points drawn and each
+  // `point_size` large; infinite where there are none. Leaves the framebuffer for the scene to be drawn over.
+  std::vector<double> point_depths(int x, int y, int width, int height, double point_size)
+  {
+    const float shown_size = std::exchange(_gl->point_world_size, float(point_size));
+    const float shown_base = std::exchange(_gl->lod_scale_base, 1.0f);
+    _gl->points_only = true;
+    _gl->draw(clear(int(clear::color) | int(clear::depth)), _size.width, _size.height);
+    _gl->points_only = false;
+    _gl->point_world_size = shown_size;
+    _gl->lod_scale_base = shown_base;
+
+    std::vector<float> stored(size_t(width) * size_t(height));
+    glPixelStorei(GL_PACK_ALIGNMENT, 4);
+    glReadPixels(x, y, width, height, GL_DEPTH_COMPONENT, GL_FLOAT, stored.data());
+    double projection[16];
+    dew_camera_get_perspective_matrix(_camera.handle(), projection);
+    std::vector<double> depths(stored.size());
+    for (size_t i = 0; i < stored.size(); i++)
+      depths[i] = stored[i] < 1.0f ? projection[14] / (2.0 * double(stored[i]) - 1.0 + projection[10]) : std::numeric_limits<double>::infinity();
+    return depths;
+  }
+
+  // Fit a plane to the points that are seen in `area` and make it the one the arcball orbits in, around their middle.
+  void orbit_points_in(const area_t &area)
+  {
+    if (!_arcball || !_applied.render_points)
+      return;
+    const int left = std::clamp(int(std::floor(area.left * _size.width)), 0, _size.width - 1);
+    const int right = std::clamp(int(std::ceil(area.right * _size.width)), left + 1, _size.width);
+    const int bottom = std::clamp(int(std::floor((1.0 - area.bottom) * _size.height)), 0, _size.height - 1);
+    const int top = std::clamp(int(std::ceil((1.0 - area.top) * _size.height)), bottom + 1, _size.height);
+    const int width = right - left, height = top - bottom;
+
+    double view[16], projection[16], eye[3];
+    dew_camera_get_view_matrix(_camera.handle(), view);
+    dew_camera_get_perspective_matrix(_camera.handle(), projection);
+    dew_camera_get_eye(_camera.handle(), eye);
+    // The scene's depth range reaches from next to the eye to the horizon, which leaves little precision for the
+    // points. They get one that fits the dataset.
+    {
+      double nearest = 0, farthest = 0;
+      for (int n = 0; n < 3; n++)
+      {
+        const double outside = std::max({_aabb.min[n] - eye[n], eye[n] - _aabb.max[n], 0.0});
+        const double across = std::max(std::abs(_aabb.min[n] - eye[n]), std::abs(_aabb.max[n] - eye[n]));
+        nearest += outside * outside;
+        farthest += across * across;
+      }
+      const double far_plane = std::sqrt(farthest) + diagonal(_aabb);
+      // The distance to the box is not the depth, which is less off to the sides.
+      const double near_plane = std::max(std::sqrt(nearest) * 0.25, far_plane * 1e-4);
+      double fitted[16];
+      memcpy(fitted, projection, sizeof(fitted));
+      fitted[10] = -(far_plane + near_plane) / (far_plane - near_plane);
+      fitted[14] = -2.0 * far_plane * near_plane / (far_plane - near_plane);
+      dew_camera_set_perspective_matrix(_camera.handle(), fitted);
+    }
+
+    // Once as single pixels, which are where the points are. Between them what is behind shows through: so once more
+    // as discs large enough to close the gaps, and a point that is well behind those is not one that is seen.
+    const std::vector<double> depths = point_depths(left, bottom, width, height, 0.0);
+    std::vector<double> found;
+    std::ranges::copy_if(depths, std::back_inserter(found), [](double depth) { return std::isfinite(depth); });
+    std::vector<vec3d_t> points;
+    if (!found.empty())
+    {
+      std::ranges::nth_element(found, found.begin() + std::ptrdiff_t(found.size() / 2));
+      constexpr double disc_pixels = 8.0;
+      const double disc = disc_pixels * found[found.size() / 2] / (projection[5] * _size.height / 2.0);
+      const std::vector<double> surface = point_depths(left, bottom, width, height, disc);
+      // Every so many of them is as good as all of a large area.
+      const size_t step = std::max<size_t>(found.size() / 200000, 1);
+      size_t seen = 0;
+      for (int y = 0; y < height; y++)
+        for (int x = 0; x < width; x++)
+        {
+          const size_t i = size_t(y) * size_t(width) + size_t(x);
+          if (!std::isfinite(depths[i]) || depths[i] > surface[i] + 2.0 * disc || seen++ % step != 0)
+            continue;
+          // In the camera's own space, and from there to the dataset's: the view only turns and moves.
+          const double at[3] = {((left + x + 0.5) / _size.width * 2.0 - 1.0) * depths[i] / projection[0], ((bottom + y + 0.5) / _size.height * 2.0 - 1.0) * depths[i] / projection[5], -depths[i]};
+          points.push_back({eye[0] + view[0] * at[0] + view[1] * at[1] + view[2] * at[2], eye[1] + view[4] * at[0] + view[5] * at[1] + view[6] * at[2],
+                            eye[2] + view[8] * at[0] + view[9] * at[1] + view[10] * at[2]});
+        }
+    }
+    dew_camera_set_perspective_matrix(_camera.handle(), projection);
+
+    auto plane = fit_plane(points);
+    if (!plane)
+    {
+      _orbit_error = points.empty() ? "There are no points in that area." : "The points in that area do not make out a plane.";
+      return;
+    }
+    // Up is up where the plane is anything like level, and otherwise the side that it is seen from.
+    const vec3d_t to_eye = {eye[0] - plane->center[0], eye[1] - plane->center[1], eye[2] - plane->center[2]};
+    const double upwards = std::abs(plane->normal[2]) > 0.5 ? plane->normal[2] : plane_fit_detail::dot(plane->normal, to_eye);
+    if (upwards < 0.0)
+      for (double &n : plane->normal)
+        n = -n;
+    dew_arcball_set_plane(_arcball.handle(), plane->center.data(), plane->normal.data());
+    _orbit_error.clear();
+    _fitted = plane;
+  }
+
   // Take the dataset's sources out of the renderer. This has to come BEFORE they are destroyed:
   // destroying one frees the GPU buffers its draw groups name, and a renderer still holding them
   // would hand the consumer dead handles on the next frame.
@@ -709,6 +876,8 @@ private:
   void make_arcball(const std::array<double, 3> &center)
   {
     _fps.reset();
+    _fitted.reset();
+    _orbit_error.clear();
     if (auto arcball = dewpp::arcball_t::create(_camera, center))
     {
       double z_up[3] = {0.0, 0.0, 1.0};
@@ -793,6 +962,9 @@ private:
   settings_t _applied;
   stats_t _stats;
   std::optional<request_t> _request;
+  std::optional<area_t> _orbit_area;
+  std::optional<fitted_plane_t> _fitted;
+  std::string _orbit_error;
   std::string _url;
   std::string _connection;
   std::string _error;
@@ -1046,6 +1218,25 @@ public:
         const int width = arcball.width + k_gap + fps.width;
         rows.push_back(line("Camera", {width, ui::row_t{.gap = k_gap, .children = {std::move(arcball.node), std::move(fps.node)}}}, room));
       }
+      if (now.arcball)
+      {
+        rows.push_back(ui::mount(_show_plane, {.label = "Camera plane", .checked = now.show_plane}));
+        if (now.show_plane)
+        {
+          std::vector<sized_t> buttons;
+          buttons.push_back(button(_pick_area, {.label = _viewer->picking ? "Cancel" : "Select area", .primary = !_viewer->picking, .enabled = now.render_points}));
+          buttons.push_back(button(_level, {.label = "Level"}));
+          rows.push_back(flow(std::move(buttons), room));
+          if (_viewer->picking)
+            rows.push_back(ui::label({.text = wrapped("Drag a rectangle over the points to orbit in their average plane.", wrap), .muted = true}));
+          else if (!_viewer->orbit_error().empty())
+            rows.push_back(ui::label({.text = wrapped(_viewer->orbit_error(), wrap), .color = k_failed}));
+          std::string about = fmt::format("Tilt: {:.2f} degrees", _viewer->orbit_tilt());
+          if (const auto &fitted = _viewer->fitted())
+            about += fmt::format("\nPoints: {}, {:.3g} off it (RMS)", fitted->used, fitted->spread);
+          rows.push_back(ui::label({.text = std::move(about), .muted = true}));
+        }
+      }
       rows.push_back(ui::mount(_render_points, {.label = "Render points", .checked = now.render_points}));
       if (!_viewer->attributes().empty())
       {
@@ -1126,8 +1317,8 @@ public:
   {
     auto preset_sources = _presets | std::views::transform([](ui::button_t &button) -> ui::pressable_t & { return button.press; });
     auto preset_presses = ui::subscribe<ui::press_event_t>(preset_sources);
-    auto presses = ui::subscribe<ui::press_event_t>(_open_other.press, _browse.press, _open.press, _cancel.press, _arcball.press, _fps.press);
-    auto toggles = ui::subscribe<ui::toggle_event_t>(_render_points.changed, _limit_spacing.changed, _bounding_boxes.changed, _debug_transitions.changed, _timings.changed);
+    auto presses = ui::subscribe<ui::press_event_t>(_open_other.press, _browse.press, _open.press, _cancel.press, _arcball.press, _fps.press, _pick_area.press, _level.press);
+    auto toggles = ui::subscribe<ui::toggle_event_t>(_show_plane.changed, _render_points.changed, _limit_spacing.changed, _bounding_boxes.changed, _debug_transitions.changed, _timings.changed);
     auto selections = ui::subscribe<ui::select_event_t>(_attribute.changed);
     auto slides = ui::subscribe<slide_event_t>(_threshold.changed, _density.changed, _spacing.changed, _budget.changed, _in_flight.changed, _point_size.changed, _lod_base.changed);
     auto edits = ui::subscribe<ui::line_edit_event_t>(_url_edit.changed, _connection_edit.changed);
@@ -1175,14 +1366,26 @@ public:
           else
             *_quit = true;
         }
+        else if (source == &_pick_area.press)
+          _viewer->picking = !_viewer->picking;
+        else if (source == &_level.press)
+          _viewer->orbit_level();
         else
+        {
           wanted.arcball = source == &_arcball.press;
+          _viewer->picking = false;
+        }
         break;
       }
       case 2:
       {
         const auto &toggle = std::get<2>(*event);
-        if (toggle.source == &_render_points)
+        if (toggle.source == &_show_plane)
+        {
+          wanted.show_plane = toggle.checked;
+          _viewer->picking = false;
+        }
+        else if (toggle.source == &_render_points)
           wanted.render_points = toggle.checked;
         else if (toggle.source == &_limit_spacing)
           wanted.limit_spacing = toggle.checked;
@@ -1266,9 +1469,9 @@ private:
   unsigned _generation = 0;
 
   std::array<ui::button_t, k_public_datasets.size()> _presets;
-  ui::button_t _open_other, _browse, _open, _cancel, _arcball, _fps;
+  ui::button_t _open_other, _browse, _open, _cancel, _arcball, _fps, _pick_area, _level;
   ui::line_edit_t _url_edit, _connection_edit;
-  ui::checkbox_t _render_points, _limit_spacing, _bounding_boxes, _debug_transitions, _timings;
+  ui::checkbox_t _show_plane, _render_points, _limit_spacing, _bounding_boxes, _debug_transitions, _timings;
   ui::combobox_t _attribute;
   slider_t _threshold, _density, _spacing, _budget, _in_flight, _point_size, _lod_base;
 };
@@ -1276,6 +1479,8 @@ private:
 // ---- the window
 
 constexpr ui::color_t k_backdrop{0.1f, 0.1f, 0.1f, 1.0f};
+constexpr ui::color_t k_picked{1.0f, 0.72f, 0.25f, 0.15f};
+constexpr ui::color_t k_picked_edge{1.0f, 0.72f, 0.25f, 1.0f};
 // The scene's picture is drawn through a framebuffer object and so holds its bottom row first:
 // all of it, turned over.
 constexpr ui::texture_region_t k_upright{0, 1, 1, -1};
@@ -1299,6 +1504,13 @@ public:
     // The drawer leaves some of the scene to take hold of, however far its edge is dragged.
     const int widest = std::max(k_drawer_narrowest, int(room.width) - k_scene_narrowest);
     const int width = std::clamp(_drawer_width, k_drawer_narrowest, widest);
+    ui::node_t picked = ui::at_t{};
+    if (_pick_from)
+    {
+      const auto [left, right] = std::minmax(_pick_from->x, _pick_to.x);
+      const auto [top, bottom] = std::minmax(_pick_from->y, _pick_to.y);
+      picked = ui::at_t{.x = float(left), .y = float(top), .children = {ui::box_t{.size = {int(right - left), int(bottom - top)}, .color = k_picked, .border_width = 1.5f, .border_color = k_picked_edge}}};
+    }
     return ui::column_t{.align = ui::align_t::stretch,
                         .children = {
                           // Clipping and with a size of its own, however small, so the box is as
@@ -1308,11 +1520,13 @@ public:
                           ui::box_t{.size = {1, 1},
                                     .color = k_backdrop,
                                     .events = _scene,
+                                    .cursor = _viewer->picking ? std::optional(vui::cursor_t::crosshair) : std::nullopt,
                                     .grow = 1,
                                     .align_x = ui::align_t::start,
                                     .align_y = ui::align_t::start,
                                     .clip = true,
                                     .children = {ui::texture_t{.size = {room.width, room.height}, .texture = _viewer->picture(), .source = k_upright},
+                                                 std::move(picked),
                                                  ui::mount(_drawer, {.content = ui::mount(_panel, {.width = width}),
                                                                      .open = _drawer_open,
                                                                      .width = width,
@@ -1384,6 +1598,12 @@ private:
         // A press counts where the scene is what the pointer is over, which it is not over the
         // drawer. A release counts wherever it happens.
         const bool down = button->pressed && _scene.hovered();
+        last = scope.to_logical(button->position);
+        if (button->button == vui::button_t::left && (_pick_from || (down && _viewer->picking)))
+        {
+          pick(last, button->pressed);
+          continue;
+        }
         if (button->button == vui::button_t::left)
           held.left = down;
         else if (button->button == vui::button_t::middle)
@@ -1394,12 +1614,13 @@ private:
         // for it, so that a field in the drawer stops taking the keys.
         if (down && button->button != vui::button_t::left)
           ui::request_focus(scope, _scene);
-        last = scope.to_logical(button->position);
       }
       else if (const auto *move = std::get_if<vui::pointer_move_event_t>(&*event))
       {
         const vui::point_t at = scope.to_logical(move->position);
         const auto room = _scene.laid_out();
+        if (_pick_from)
+          _pick_to = in_scene(at);
         // As fractions of the scene's box, so a drag across all of it is 1 at any size and scale.
         if ((held.left || held.middle || held.right) && room.width > 0 && room.height > 0)
           _viewer->dragged(float((at.x - last.x) / double(room.width)), -float((at.y - last.y) / double(room.height)), held, move->modifiers);
@@ -1423,11 +1644,47 @@ private:
         const bool arrow = key.key == vui::key_t::up || key.key == vui::key_t::down || key.key == vui::key_t::left || key.key == vui::key_t::right;
         if (arrow && _panel.sliding())
           continue;
+        if (key.key == vui::key_t::escape && _viewer->picking)
+        {
+          _viewer->picking = false;
+          _pick_from.reset();
+          continue;
+        }
         if (key.key == vui::key_t::escape)
           escape_down = true;
         _viewer->key_pressed(key.key);
       }
     }
+  }
+
+  // A place in the window as one in the scene's box, at its edge when it is outside of it.
+  [[nodiscard]] vui::point_t in_scene(vui::point_t at) const
+  {
+    const auto room = _scene.laid_out();
+    at.x = std::clamp(at.x - room.x, decltype(at.x)(0), decltype(at.x)(room.width));
+    at.y = std::clamp(at.y - room.y, decltype(at.y)(0), decltype(at.y)(room.height));
+    return at;
+  }
+
+  // The left button went down or up at `at` while an area is being picked.
+  void pick(vui::point_t at, bool pressed)
+  {
+    _pick_to = in_scene(at);
+    if (pressed)
+    {
+      _pick_from = _pick_to;
+      return;
+    }
+    const vui::point_t from = *std::exchange(_pick_from, std::nullopt);
+    const auto room = _scene.laid_out();
+    // A click is not an area: it goes on waiting for one. Nor is it one any more when it was called off.
+    if (!_viewer->picking || std::abs(_pick_to.x - from.x) < 4 || std::abs(_pick_to.y - from.y) < 4)
+      return;
+    _viewer->picking = false;
+    _viewer->orbit_area({.left = double(std::min(from.x, _pick_to.x)) / room.width,
+                         .top = double(std::min(from.y, _pick_to.y)) / room.height,
+                         .right = double(std::max(from.x, _pick_to.x)) / room.width,
+                         .bottom = double(std::max(from.y, _pick_to.y)) / room.height});
   }
 
   viewer_t *_viewer;
@@ -1439,6 +1696,9 @@ private:
   // The drawer as it was last asked to be.
   bool _drawer_open = true;
   int _drawer_width = 340;
+  // The area being picked, in the scene's box: from where the button went down to where the pointer is.
+  std::optional<vui::point_t> _pick_from;
+  vui::point_t _pick_to;
   // The controls had the keyboard when the last frame was drawn.
   bool _typed = false;
 };

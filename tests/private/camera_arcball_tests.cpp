@@ -191,6 +191,76 @@ TEST_CASE("arcball set up axis Z-up")
   REQUIRE(dist == approx_abs(arc->distance, 0.01));
 }
 
+TEST_CASE("arcball orbits in any plane")
+{
+  const double ups[][3] = {{0, 0, 1}, {0, 1, 0}, {1, 0, 0}, {0, 0, -1}, {0, -1, 0}, {-1, 0, 0}, {0.3, -0.2, 0.9}, {0.6, 0.7, -0.1}, {-0.9, 0.5, 0.4}};
+  for (const auto &up : ups)
+  {
+    CAPTURE(up[0]);
+    CAPTURE(up[1]);
+    CAPTURE(up[2]);
+    unique_camera cam(dew_camera_create());
+    const glm::dvec3 normal = glm::normalize(glm::dvec3(up[0], up[1], up[2]));
+    const glm::dvec3 middle(3, 4, 5);
+    const glm::dvec3 from = middle + normal * 4.0 + glm::cross(normal, glm::dvec3(0.4, 0.5, 0.6)) * 9.0;
+    const double start_center[3] = {0, 0, 0};
+    const double z_up[3] = {0, 0, 1};
+    dew_camera_look_at(cam.get(), glm::value_ptr(from), start_center, z_up);
+    unique_arcball arc(dew_arcball_create(cam.get(), start_center));
+    const double distance = glm::length(from - middle);
+
+    dew_arcball_set_plane(arc.get(), glm::value_ptr(middle), up);
+    auto eye = [&] {
+      glm::dvec3 at;
+      dew_camera_get_eye(cam.get(), glm::value_ptr(at));
+      return at;
+    };
+    // The eye stayed and looks at the center, with the normal upwards on the screen and not to either side.
+    CHECK(glm::length(eye() - from) < 1e-6);
+    CHECK(glm::length(glm::dvec3(cam->view * glm::dvec4(middle, 1.0)) - glm::dvec3(0, 0, -distance)) < 1e-6);
+    const glm::dvec3 up_on_screen = glm::dmat3(cam->view) * normal;
+    CHECK(std::abs(up_on_screen.x) < 1e-9);
+    CHECK(up_on_screen.y > 0.0);
+
+    // Dragging sideways keeps the height above the plane, and a point on the near side follows the pointer.
+    const glm::dvec3 across = from - middle - normal * glm::dot(from - middle, normal);
+    const glm::dvec3 near_side = middle + across * 0.1;
+    dew_arcball_rotate(arc.get(), 0.05f, 0.0f, 0.0f);
+    CHECK(glm::dot(eye() - middle, normal) == approx_abs(glm::dot(from - middle, normal), 1e-6));
+    CHECK(glm::length(eye() - middle) == approx_abs(distance, 1e-6));
+    CHECK((cam->view * glm::dvec4(near_side, 1.0)).x > 0.0);
+  }
+}
+
+TEST_CASE("arcball set plane seen straight on does not spin the picture")
+{
+  unique_camera cam(dew_camera_create());
+  const double eye[3] = {0, -10, 0};
+  const double center[3] = {0, 0, 0};
+  const double z_up[3] = {0, 0, 1};
+  dew_camera_look_at(cam.get(), eye, center, z_up);
+  unique_arcball arc(dew_arcball_create(cam.get(), center));
+  dew_arcball_set_up_axis(arc.get(), z_up);
+  const glm::dmat4 before = cam->view;
+
+  // A wall that the camera faces: its normal points at the eye.
+  const double towards_eye[3] = {0.001, -1, 0.001};
+  dew_arcball_set_plane(arc.get(), center, towards_eye);
+  for (int column = 0; column < 3; column++)
+    CHECK(glm::dot(glm::dvec3(glm::inverse(before)[column]), glm::dvec3(glm::inverse(cam->view)[column])) > std::cos(2.0 * M_PI / 180.0));
+
+  // A direction of no length is no plane.
+  const glm::dmat4 kept = cam->view;
+  const double none[3] = {0, 0, 0};
+  dew_arcball_set_plane(arc.get(), center, none);
+  CHECK(cam->view == kept);
+
+  // Reset goes back to the view from before, not to the plane.
+  dew_arcball_reset(arc.get());
+  for (int column = 0; column < 4; column++)
+    CHECK(glm::length(cam->view[column] - before[column]) < 1e-9);
+}
+
 TEST_CASE("arcball reset restores the initial fitted view")
 {
   unique_camera cam(dew_camera_create());

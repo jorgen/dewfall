@@ -207,6 +207,24 @@ public:
   bool is_initialized;
 };
 
+// A see-through disc with a grid on it, and its normal: the plane that the arcball orbits in. The application's own, and so not one
+// of the renderer's draw groups.
+class gl_plane_handler : public gl_frame_handler
+{
+public:
+  ~gl_plane_handler() override;
+  void initialize() override;
+  // `to_clip` takes the disc, of radius 1 in the xy plane, to clip space. What is behind something is drawn faintly.
+  void draw(const float (&to_clip)[16]);
+
+  GLuint vao = 0;
+  GLuint program = 0;
+  GLint uniform_to_clip = 0;
+  GLint uniform_shape = 0;
+  GLint uniform_strength = 0;
+  bool is_initialized = false;
+};
+
 enum class clear
 {
   none = 0,
@@ -221,7 +239,11 @@ public:
   gl_renderer(dew_renderer_t *renderer, dew_camera_t *camera);
 
   void draw(clear clear, int viewport_width, int viewport_height);
+  // A plane through `center` that `up` is the normal of, as far as `radius`, over what draw() drew.
+  void draw_plane(const double (&center)[3], const double (&up)[3], double radius);
 
+  // Leave out all that is not points.
+  bool points_only = false;
   float point_world_size = 0.05f;
   float lod_scale_base = 1.1f;
   // Pixels at the viewport's left edge that the application draws its own controls over. The scene
@@ -267,6 +289,7 @@ private:
   gl_node_bbox_handler node_bbox_handler;
   gl_origin_anchor_handler origin_anchor_handler;
   gl_environment_handler environment_handler;
+  gl_plane_handler plane_handler;
 };
 
 #endif // FRUSTUM_GL_RENDERER_H

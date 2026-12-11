@@ -97,21 +97,31 @@ void dew_camera_perspective_properties(struct dew_camera_t *camera, double *fov,
     *far = camera->projection[3][2] / (camera->projection[2][2] + 1.0);
 }
 
+// The plane an arcball orbits in: `up` is its normal, and yaw turns from `ahead` towards `right`.
+struct arcball_plane_t
+{
+  glm::dvec3 up;
+  glm::dvec3 ahead;
+  glm::dvec3 right;
+};
+
+// Any direction will do as up. Right is right as seen with up upwards, so that a drag turns the scene the same way
+// whichever it is.
+static arcball_plane_t arcball_plane(const glm::dvec3 &up)
+{
+  arcball_plane_t plane;
+  plane.up = glm::normalize(up);
+  const bool mostly_z = fabs(up.z) >= fabs(up.x) && fabs(up.z) > fabs(up.y);
+  const glm::dvec3 reference = mostly_z ? glm::dvec3(0, 1, 0) : glm::dvec3(0, 0, 1);
+  plane.ahead = glm::normalize(reference - plane.up * glm::dot(reference, plane.up));
+  plane.right = glm::cross(plane.ahead, plane.up);
+  return plane;
+}
+
 static glm::dvec3 arcball_forward_dir(double yaw, double pitch, const glm::dvec3 &up)
 {
-  double cp = cos(pitch);
-  double sp = sin(pitch);
-  double sy = sin(yaw);
-  double cy = cos(yaw);
-
-  double ax = fabs(up.x), ay = fabs(up.y), az = fabs(up.z);
-  double sign = (up.x + up.y + up.z) < 0.0 ? -1.0 : 1.0;
-
-  if (ay >= ax && ay >= az)
-    return glm::dvec3(cp * sy, sign * sp, cp * cy);
-  if (az >= ax && az >= ay)
-    return glm::dvec3(cp * sy, cp * cy, sign * sp);
-  return glm::dvec3(sign * sp, cp * sy, cp * cy);
+  const auto plane = arcball_plane(up);
+  return cos(pitch) * (sin(yaw) * plane.right + cos(yaw) * plane.ahead) + sin(pitch) * plane.up;
 }
 
 static void arcball_update_view(dew_arcball_t *arcball)
@@ -129,24 +139,9 @@ static void arcball_extract_angles(dew_arcball_t *arcball)
   if (arcball->distance > 0.0)
   {
     glm::dvec3 f = diff / arcball->distance;
-    double ax = fabs(arcball->up.x), ay = fabs(arcball->up.y), az = fabs(arcball->up.z);
-    double sign = (arcball->up.x + arcball->up.y + arcball->up.z) < 0.0 ? -1.0 : 1.0;
-
-    if (ay >= ax && ay >= az)
-    {
-      arcball->pitch = asin(glm::clamp(sign * f.y, -1.0, 1.0));
-      arcball->yaw = atan2(f.x, f.z);
-    }
-    else if (az >= ax && az >= ay)
-    {
-      arcball->pitch = asin(glm::clamp(sign * f.z, -1.0, 1.0));
-      arcball->yaw = atan2(f.x, f.y);
-    }
-    else
-    {
-      arcball->pitch = asin(glm::clamp(sign * f.x, -1.0, 1.0));
-      arcball->yaw = atan2(f.y, f.z);
-    }
+    const auto plane = arcball_plane(arcball->up);
+    arcball->pitch = asin(glm::clamp(glm::dot(f, plane.up), -1.0, 1.0));
+    arcball->yaw = atan2(glm::dot(f, plane.right), glm::dot(f, plane.ahead));
   }
   else
   {
@@ -331,6 +326,29 @@ void dew_arcball_set_up_axis(struct dew_arcball_t *arcball, const double up[3])
   arcball_extract_angles(arcball);
   arcball_update_view(arcball);
   arcball_capture_home(arcball);
+}
+
+void dew_arcball_set_plane(struct dew_arcball_t *arcball, const double center[3], const double up[3])
+{
+  const glm::dvec3 new_up = glm::make_vec3(up);
+  if (!(glm::length(new_up) > 0.0))
+    return;
+  const glm::dvec3 camera_up = glm::dvec3(glm::inverse(arcball->camera->view)[1]);
+  arcball->center = glm::make_vec3(center);
+  arcball->up = glm::normalize(new_up);
+  arcball_extract_angles(arcball);
+  // Looking almost straight at the plane, what little of the view direction lies in it is no guide to which way is
+  // ahead: that is what points up on the screen, or the picture would spin.
+  constexpr double steep = 80.0 * M_PI / 180.0;
+  constexpr double max_pitch = 89.0 * M_PI / 180.0;
+  if (fabs(arcball->pitch) > steep)
+  {
+    const auto plane = arcball_plane(arcball->up);
+    const glm::dvec3 ahead = arcball->pitch < 0.0 ? camera_up : -camera_up;
+    arcball->yaw = atan2(glm::dot(ahead, plane.right), glm::dot(ahead, plane.ahead));
+    arcball->pitch = glm::clamp(arcball->pitch, -max_pitch, max_pitch);
+  }
+  arcball_update_view(arcball);
 }
 
 void dew_arcball_get_up_axis(struct dew_arcball_t *arcball, double up[3])

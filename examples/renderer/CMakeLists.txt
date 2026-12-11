@@ -5,6 +5,7 @@ add_executable(renderer_example
         renderer_example.cpp
         gl_renderer.cpp
         gl_renderer.h
+        plane_fit.h
         ply_import.h
         slider.h
         glad.c
@@ -32,6 +33,8 @@ cmrc_add_resource_library(renderer_example_shaders ALIAS renderer_example::shade
         shaders/environment.frag
         shaders/node_bbox.vert
         shaders/node_bbox.frag
+        shaders/plane.vert
+        shaders/plane.frag
 )
 cmrc_add_resource_library(renderer_example_textures ALIAS renderer_example::textures NAMESPACE textures
         textures/back.jpg

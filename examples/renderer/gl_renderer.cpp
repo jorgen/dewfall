@@ -717,6 +717,57 @@ void gl_environment_handler::draw(dew_draw_group_t &group)
   glBindVertexArray(0);
 }
 
+gl_plane_handler::~gl_plane_handler()
+{
+  if (program)
+    glDeleteProgram(program);
+  if (vao)
+    glDeleteVertexArrays(1, &vao);
+}
+
+void gl_plane_handler::initialize()
+{
+  is_initialized = true;
+  auto shaderfs = cmrc::shaders::get_filesystem();
+  auto vertex_shader = shaderfs.open("shaders/plane.vert");
+  auto fragment_shader = shaderfs.open("shaders/plane.frag");
+  program = create_program(vertex_shader.begin(), vertex_shader.end() - vertex_shader.begin(), fragment_shader.begin(), fragment_shader.end() - fragment_shader.begin());
+  uniform_to_clip = glGetUniformLocation(program, "to_clip");
+  uniform_shape = glGetUniformLocation(program, "shape");
+  uniform_strength = glGetUniformLocation(program, "strength");
+  // The corners come from gl_VertexID, so there is nothing in it.
+  glGenVertexArrays(1, &vao);
+}
+
+void gl_plane_handler::draw(const float (&to_clip)[16])
+{
+  if (!is_initialized)
+    initialize();
+  glUseProgram(program);
+  glBindVertexArray(vao);
+  glUniformMatrix4fv(uniform_to_clip, 1, GL_FALSE, to_clip);
+  glEnable(GL_BLEND);
+  // The picture stays opaque.
+  glBlendFuncSeparate(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA, GL_ZERO, GL_ONE);
+  glDepthMask(GL_FALSE);
+  for (const bool hidden : {true, false})
+  {
+    glDepthFunc(hidden ? GL_GEQUAL : GL_LESS);
+    glUniform1f(uniform_strength, hidden ? 0.3f : 1.0f);
+    glUniform1i(uniform_shape, 0);
+    glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
+    // As lines as well: seen from within its plane there is nothing of the disc to see.
+    glUniform1i(uniform_shape, 1);
+    glDrawArrays(GL_LINE_LOOP, 0, 96);
+    glUniform1i(uniform_shape, 2);
+    glDrawArrays(GL_LINES, 0, 2);
+  }
+  glDepthFunc(GL_LESS);
+  glDepthMask(GL_TRUE);
+  glDisable(GL_BLEND);
+  glBindVertexArray(0);
+}
+
 gl_axis_gizmo_handler::gl_axis_gizmo_handler()
   : is_initialized(false)
 {
@@ -1133,6 +1184,8 @@ void gl_renderer::draw(clear clear, int viewport_width, int viewport_height)
   for (int i = 0; i < frame.to_render_size; i++)
   {
     auto &to_render = frame.to_render[i];
+    if (points_only && to_render.draw_type != dew_flat_points && to_render.draw_type != dew_dyn_points_1 && to_render.draw_type != dew_dyn_points_3 && to_render.draw_type != dew_dyn_points_crossfade)
+      continue;
     switch (to_render.draw_type)
     {
     case dew_aabb_triangle_mesh:
@@ -1176,6 +1229,23 @@ void gl_renderer::draw(clear clear, int viewport_width, int viewport_height)
       abort();
     }
   }
+}
+
+void gl_renderer::draw_plane(const double (&center)[3], const double (&up)[3], double radius)
+{
+  glm::dmat4 view, projection;
+  dew_camera_get_view_matrix(camera, glm::value_ptr(view));
+  dew_camera_get_perspective_matrix(camera, glm::value_ptr(projection));
+  const glm::dvec3 normal = glm::normalize(glm::make_vec3(up));
+  // The grid's lines follow the dataset's axes where the plane is level.
+  const glm::dvec3 reference = std::abs(normal.x) > 0.9 ? glm::dvec3(0, 1, 0) : glm::dvec3(1, 0, 0);
+  const glm::dvec3 x = glm::normalize(reference - normal * glm::dot(reference, normal));
+  const glm::dvec3 y = glm::cross(normal, x);
+  const glm::dmat4 placed(glm::dvec4(x * radius, 0), glm::dvec4(y * radius, 0), glm::dvec4(normal * radius, 0), glm::dvec4(glm::make_vec3(center), 1));
+  const glm::mat4 to_clip(projection * view * placed);
+  float columns[16];
+  memcpy(columns, glm::value_ptr(to_clip), sizeof(columns));
+  plane_handler.draw(columns);
 }
 
 void gl_renderer::static_dirty_callback(struct dew_renderer_t *renderer, void *renderer_user_ptr)
