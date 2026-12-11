@@ -326,7 +326,8 @@ static void walk_virtual(virtual_node_t &v, const resident_source_t &src, const 
   // full-detail level maskWidth is already 0 (every point drawn). This also stops a dense cluster of coincident
   // points -- which keeps landing in one octant so src_count never drops -- from recursing the level past 0 into
   // NEGATIVE morton levels (out-of-bounds child-mask writes -> hard abort when zoomed close).
-  const bool subdivide = v.level > f.subdivide_floor_lod && v.src_count > f.virtual_min_points && should_subdivide(*f.lod_params, v.loose_aabb, v.subdivided_last_frame);
+  // A minimum point spacing stops it earlier, as it does the real walker.
+  const bool subdivide = v.level > f.subdivide_floor_lod && !lod_meets_min_spacing(v.level, f.lod_params->min_cell_level) && v.src_count > f.virtual_min_points && should_subdivide(*f.lod_params, v.loose_aabb, v.subdivided_last_frame);
   v.subdivided_last_frame = subdivide;
 
   if (v.mat_state == virtual_mat_state::none)
@@ -503,6 +504,7 @@ struct virtual_emit_ctx_t
   uint32_t frame_index;
   int viewport_height;
   double render_density_px;
+  int min_cell_level;
   float fade_duration_ms;
   float lod_px_scale;      // per-frame per-point-LOD constants (identical to the real emit)
   float lod_density_scale;
@@ -518,7 +520,7 @@ static void emit_virtual_node(virtual_node_t &v, const resident_source_t &src, c
 
     // Same per-point LOD submit bound + shader density cull as the real path (R19: the Density slider now
     // thins promoted regions too, instead of the old lod_density_scale=0 keep-all).
-    const uint32_t draw_size = lod_draw_size_from_prefix(v.prefix_count, v.draw_count, v.cached_distance, e.camera->projection[1][1], e.viewport_height, e.tree_config->scale, e.render_density_px);
+    const uint32_t draw_size = lod_draw_size_from_prefix(v.prefix_count, v.draw_count, v.cached_distance, e.camera->projection[1][1], e.viewport_height, e.tree_config->scale, e.render_density_px, e.min_cell_level);
 
     v.draw_list[0] = {dew_dyn_points_bm_vertex, v.gpu_buffers[0].user_ptr};
     v.draw_list[1] = {dew_dyn_points_bm_color, v.gpu_buffers[1].user_ptr};
@@ -557,7 +559,7 @@ static void emit_virtual_node(virtual_node_t &v, const resident_source_t &src, c
       emit_virtual_node(*c, src, e, points_rendered, drawn);
 }
 
-int emit_virtual_draws(render_list_t &render_list, render::callback_manager_t &callbacks, const render::frame_camera_cpp_t &camera, const tree_config_t &tree_config, dew_to_render_t *to_render, uint32_t frame_index, int viewport_height, double render_density_px, float fade_duration_ms, uint64_t &points_rendered)
+int emit_virtual_draws(render_list_t &render_list, render::callback_manager_t &callbacks, const render::frame_camera_cpp_t &camera, const tree_config_t &tree_config, dew_to_render_t *to_render, uint32_t frame_index, int viewport_height, double render_density_px, int min_cell_level, float fade_duration_ms, uint64_t &points_rendered)
 {
   int drawn = 0;
   virtual_emit_ctx_t e;
@@ -568,6 +570,7 @@ int emit_virtual_draws(render_list_t &render_list, render::callback_manager_t &c
   e.frame_index = frame_index;
   e.viewport_height = viewport_height;
   e.render_density_px = render_density_px;
+  e.min_cell_level = min_cell_level;
   e.fade_duration_ms = fade_duration_ms;
   e.lod_px_scale = float(camera.projection[1][1] * 0.5 * double(viewport_height));
   e.lod_density_scale = tree_config.scale > 0.0 ? float(render_density_px / tree_config.scale) : 0.0f;

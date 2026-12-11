@@ -150,6 +150,18 @@ public:
 
   void set_render_density_px(double density_px) const;
 
+  //  Draw about one point per cell of this width, in the dataset's units, however many there are: for regions that
+  //  are far denser than the rest, as where scans overlap. Where an LOD node is already that dense it is drawn alone,
+  //  and the data below it is not loaded; where the data itself is needed, only as many of its points are drawn. 0, the
+  //  default, is no limit.
+  //
+  //  The width is rounded to the nearest power of two times the dataset's resolution; the getter returns what is in
+  //  effect. LOD nodes may lack attributes that the data has (dew_converter_set_lod_all_attributes), and are then
+  //  drawn without.
+  void set_min_point_spacing(double spacing) const;
+
+  double get_min_point_spacing() const;
+
   void set_gpu_memory_budget(size_t budget_bytes) const;
 
   void set_upload_budget_per_frame(size_t budget_bytes) const;
@@ -265,6 +277,17 @@ inline void converter_data_source_t::set_pixel_error_threshold(double threshold)
 inline void converter_data_source_t::set_render_density_px(double density_px) const
 {
   dew_converter_data_source_set_render_density_px(_handle, density_px);
+}
+
+inline void converter_data_source_t::set_min_point_spacing(double spacing) const
+{
+  dew_converter_data_source_set_min_point_spacing(_handle, spacing);
+}
+
+inline double converter_data_source_t::get_min_point_spacing() const
+{
+  double return_ = dew_converter_data_source_get_min_point_spacing(_handle);
+  return return_;
 }
 
 inline void converter_data_source_t::set_gpu_memory_budget(size_t budget_bytes) const

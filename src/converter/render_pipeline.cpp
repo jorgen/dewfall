@@ -503,11 +503,11 @@ void update_fades(
 // own distance); this only bounds how many points we submit so the shader has everything it might draw. The
 // finest level any part of the node needs is set by the NEAREST point (node.cached_distance). Shared core in
 // lod_draw_size_from_prefix (point_buffer_render_helper.hpp), reused by the virtual-node emit.
-static uint32_t compute_lod_draw_size(const render_node_t &node, const render::frame_camera_cpp_t &camera, const tree_config_t &tree_config, int viewport_height, double render_density_px)
+static uint32_t compute_lod_draw_size(const render_node_t &node, const render::frame_camera_cpp_t &camera, const tree_config_t &tree_config, int viewport_height, double render_density_px, int min_cell_level)
 {
   if (!node.has_lod_order || node.point_count == 0)
     return node.point_count;
-  return lod_draw_size_from_prefix(node.prefix_count, node.point_count, node.cached_distance, camera.projection[1][1], viewport_height, tree_config.scale, render_density_px);
+  return lod_draw_size_from_prefix(node.prefix_count, node.point_count, node.cached_distance, camera.projection[1][1], viewport_height, tree_config.scale, render_density_px, min_cell_level);
 }
 
 int emit_draws(
@@ -519,6 +519,7 @@ int emit_draws(
     float fade_duration_ms,
     int viewport_height,
     double render_density_px,
+    int min_cell_level,
     uint64_t &points_rendered)
 {
   int nodes_drawn = 0;
@@ -556,7 +557,7 @@ int emit_draws(
 
     // Submit the prefix down to the finest level the nearest part of the node needs; the shader culls the rest
     // per point (near dense, far coarse). One opaque draw -- no per-node screen-door split.
-    const uint32_t draw_size = compute_lod_draw_size(node, camera, tree_config, viewport_height, render_density_px);
+    const uint32_t draw_size = compute_lod_draw_size(node, camera, tree_config, viewport_height, render_density_px, min_cell_level);
     dew_draw_group_t draw_group = {node.draw_type, node.draw_list, 4, int(draw_size), node.walker_data.lod, lod_px_scale, lod_density_scale};
     dew_to_render_add_render_group(to_render, draw_group);
 
@@ -613,7 +614,7 @@ int emit_draws(
 
     // Node-level crossfade animates the whole node via its params alpha; same per-point LOD submit + shader
     // cull as the steady pass so density is consistent across the fade<->steady transition.
-    const uint32_t draw_size = compute_lod_draw_size(node, camera, tree_config, viewport_height, render_density_px);
+    const uint32_t draw_size = compute_lod_draw_size(node, camera, tree_config, viewport_height, render_density_px, min_cell_level);
     dew_draw_group_t draw_group = {dew_dyn_points_crossfade, node.draw_list, 6, int(draw_size), node.walker_data.lod, lod_px_scale, lod_density_scale};
     dew_to_render_add_render_group(to_render, draw_group);
 

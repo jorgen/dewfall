@@ -56,6 +56,18 @@ DEW_CONVERTER_EXPORT void dew_converter_data_set_rendered_attribute(struct dew_c
 DEW_CONVERTER_EXPORT void dew_converter_data_source_set_viewport(struct dew_converter_data_source_t *converter_data_source, int width, int height);
 DEW_CONVERTER_EXPORT void dew_converter_data_source_set_pixel_error_threshold(struct dew_converter_data_source_t *converter_data_source, double threshold);
 DEW_CONVERTER_EXPORT void dew_converter_data_source_set_render_density_px(struct dew_converter_data_source_t *converter_data_source, double density_px);
+
+/* Draw about one point per cell of this width, in the dataset's units, however many there are: for regions that
+ * are far denser than the rest, as where scans overlap. Where an LOD node is already that dense it is drawn alone,
+ * and the data below it is not loaded; where the data itself is needed, only as many of its points are drawn. 0, the
+ * default, is no limit.
+ *
+ * The width is rounded to the nearest power of two times the dataset's resolution; the getter returns what is in
+ * effect. LOD nodes may lack attributes that the data has (dew_converter_set_lod_all_attributes), and are then
+ * drawn without. */
+DEW_CONVERTER_EXPORT void dew_converter_data_source_set_min_point_spacing(struct dew_converter_data_source_t *converter_data_source, double spacing);
+DEW_CONVERTER_EXPORT double dew_converter_data_source_get_min_point_spacing(struct dew_converter_data_source_t *converter_data_source);
+
 DEW_CONVERTER_EXPORT void dew_converter_data_source_set_gpu_memory_budget(struct dew_converter_data_source_t *converter_data_source, size_t budget_bytes);
 DEW_CONVERTER_EXPORT void dew_converter_data_source_set_upload_budget_per_frame(struct dew_converter_data_source_t *converter_data_source, size_t budget_bytes);
 DEW_CONVERTER_EXPORT void dew_converter_data_source_set_max_in_flight_io(struct dew_converter_data_source_t *converter_data_source, int max_requests);

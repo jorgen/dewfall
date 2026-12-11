@@ -27,6 +27,8 @@
 #include "dataset_types.hpp"
 #include <dew/converter/converter.h>
 
+#include <algorithm>
+#include <cmath>
 #include <random>
 #include <vector>
 
@@ -45,6 +47,28 @@ inline constexpr int lod_quantize_full_detail_level = 3 * 3;
 inline constexpr int lod_quantize_mask_width(int lod)
 {
   return lod > lod_quantize_full_detail_level ? lod - lod_quantize_full_detail_level : 0;
+}
+
+// The cells of an LOD node at `lod` are 2^this grid steps wide: a mask over levels 0..w covers w+1 bits per axis.
+inline constexpr int lod_quantize_cell_level(int lod)
+{
+  return lod_quantize_mask_width(lod) + 1;
+}
+
+// A minimum point spacing as the level of a cell 2^level grid steps wide, the nearest power of two. 0 is no minimum:
+// it was not asked for, or it is no wider than the grid.
+inline int min_spacing_cell_level(double spacing, double tree_scale)
+{
+  if (!(spacing > 0.0) || !(tree_scale > 0.0))
+    return 0;
+  return int(std::clamp(std::round(std::log2(spacing / tree_scale)), 0.0, 62.0));
+}
+
+// Whether an LOD node at `lod` is already as dense as the minimum spacing lets a region be. What is below it only
+// adds points closer together than that, the unthinned leaves included, so nothing needs to descend further.
+inline constexpr bool lod_meets_min_spacing(int lod, int min_cell_level)
+{
+  return min_cell_level > 0 && lod_quantize_cell_level(lod) <= min_cell_level;
 }
 
 template <typename T, size_t N>

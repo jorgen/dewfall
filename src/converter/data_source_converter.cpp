@@ -32,6 +32,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <limits>
 #include <fmt/printf.h>
@@ -175,6 +176,7 @@ void dew_converter_data_source_t::add_to_frame(dew_frame_camera_t *c_camera, dew
   double frac_threshold;
   int frame_viewport_height;
   double frame_render_density_px;
+  double frame_min_point_spacing;
   io_limits_t io_limits;
   brake_level_t frame_brake;
   size_t frame_cpu_resident_budget; // snapshot: set_memory_budget writes the member under the mutex
@@ -185,6 +187,7 @@ void dew_converter_data_source_t::add_to_frame(dew_frame_camera_t *c_camera, dew
     frac_threshold = screen_fraction_threshold;
     frame_viewport_height = viewport_height;
     frame_render_density_px = render_density_px;
+    frame_min_point_spacing = min_point_spacing;
 
     // Heap-pressure brake. The level only ever rises within a run (on wasm the heap never shrinks, so
     // pressure that latched once is real until reload); the one-shot cache shrinks fire on each upward
@@ -255,6 +258,8 @@ void dew_converter_data_source_t::add_to_frame(dew_frame_camera_t *c_camera, dew
   lod_params.camera_position = camera_position;
   lod_params.projection = camera.projection;
   lod_params.screen_fraction_threshold = frac_threshold;
+  const auto tree_config = processor.tree_config();
+  lod_params.min_cell_level = min_spacing_cell_level(frame_min_point_spacing, tree_config.scale);
 
   if (cached_walker_attribute_source != current_attribute_name)
   {
@@ -303,7 +308,6 @@ void dew_converter_data_source_t::add_to_frame(dew_frame_camera_t *c_camera, dew
   auto t_after_build = clock::now();
 
   // Phase 3: IO + upload (single pass for distances, completions, scheduling, upload)
-  auto tree_config = processor.tree_config();
   // Departed-but-busy nodes parked in pending_destroy (including ones build_render_list just parked) still
   // hold decoded/decoding CPU buffers in the same heap; pre-charge them against the backlog cap. An
   // uploaded node's decoded buffers were already reaped -- only pre-upload states pin CPU.
@@ -596,10 +600,10 @@ void dew_converter_data_source_t::add_to_frame(dew_frame_camera_t *c_camera, dew
 
   // Phase 5: Emit draws
   uint64_t pts_rendered = 0;
-  frame_timings.nodes_drawn = emit_draws(render_list, callbacks, camera, tree_config, to_render, fade_duration_ms, frame_viewport_height, frame_render_density_px, pts_rendered);
+  frame_timings.nodes_drawn = emit_draws(render_list, callbacks, camera, tree_config, to_render, fade_duration_ms, frame_viewport_height, frame_render_density_px, lod_params.min_cell_level, pts_rendered);
   if (enable_virtual_subtrees)
   {
-    int vdrawn = emit_virtual_draws(render_list, callbacks, camera, tree_config, to_render, virtual_frame_counter, frame_viewport_height, frame_render_density_px, fade_duration_ms, pts_rendered);
+    int vdrawn = emit_virtual_draws(render_list, callbacks, camera, tree_config, to_render, virtual_frame_counter, frame_viewport_height, frame_render_density_px, lod_params.min_cell_level, fade_duration_ms, pts_rendered);
     frame_timings.nodes_drawn += vdrawn;
     virtual_nodes_drawn_last = vdrawn;
     int promoted = 0;
@@ -730,6 +734,24 @@ void dew_converter_data_source_set_render_density_px(struct dew_converter_data_s
 {
   std::unique_lock<std::mutex> lock(converter_data_source->mutex);
   converter_data_source->render_density_px = density_px > 0.0 ? density_px : 0.01;
+}
+
+void dew_converter_data_source_set_min_point_spacing(struct dew_converter_data_source_t *converter_data_source, double spacing)
+{
+  std::unique_lock<std::mutex> lock(converter_data_source->mutex);
+  converter_data_source->min_point_spacing = spacing > 0.0 ? spacing : 0.0;
+}
+
+double dew_converter_data_source_get_min_point_spacing(struct dew_converter_data_source_t *converter_data_source)
+{
+  double spacing;
+  {
+    std::unique_lock<std::mutex> lock(converter_data_source->mutex);
+    spacing = converter_data_source->min_point_spacing;
+  }
+  const double scale = converter_data_source->processor.tree_config().scale;
+  const int level = min_spacing_cell_level(spacing, scale);
+  return level > 0 ? std::ldexp(scale, level) : 0.0;
 }
 
 void dew_converter_data_source_set_gpu_memory_budget(struct dew_converter_data_source_t *converter_data_source, size_t budget_bytes)

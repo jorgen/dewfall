@@ -19,6 +19,7 @@
 
 #include "attributes_configs.hpp"
 #include "frustum.hpp"
+#include "lod_quantize.hpp" // lod_meets_min_spacing
 #include "morton_tree_coordinate_transform.hpp"
 #include <atomic>
 #include <fmt/printf.h>
@@ -221,6 +222,9 @@ static void walk_tree(const tree_registry_t &tree_registry, attribute_index_map_
 
       bool was_subdivided = walker.m_previously_subdivided.count(node_id) > 0;
       if (!visible || !should_subdivide(walker.m_lod_params, possible_nodes.aabbs, was_subdivided))
+        continue;
+      // A node whose LOD has not been generated has nothing to show in place of its children.
+      if (points_collection.point_count > 0 && lod_meets_min_spacing(lod, walker.m_lod_params.min_cell_level))
         continue;
 
       auto children = current_tree->nodes[current_depth_in_tree][possible_nodes.skip];

@@ -48,6 +48,8 @@
 #include <dew/render/camera.h>
 #include <dew/render/renderer.h>
 
+#include "data_source_converter.hpp" // the octree's grid, dew_converter_data_source_t::processor
+
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -130,6 +132,55 @@ source_t make_unbalanced_source()
     for (int32_t y = 0; y < blob_side; y++)
       for (int32_t x = 0; x < blob_side; x++)
         add_point(out, blob_origin + x, blob_origin + y, blob_origin + z);
+  return out;
+}
+
+// A wavy surface that one scan covers, a quarter of which fifteen more cover too. Every scan has the same spacing
+// but samples its own points, and lies a little off the others, as stitched scans do.
+source_t make_overlapping_source()
+{
+  constexpr int32_t side = 160;
+  constexpr int32_t step = 8;
+  source_t out;
+  uint32_t state = 12345;
+  auto jitter = [&state](uint32_t range) {
+    state = state * 1664525u + 1013904223u;
+    return int32_t((state >> 8) % range);
+  };
+  for (int scan = 0; scan < 16; scan++)
+  {
+    const int32_t covered = scan == 0 ? side : side / 2;
+    const int32_t height = jitter(4);
+    for (int32_t y = 0; y < covered; y++)
+      for (int32_t x = 0; x < covered; x++)
+      {
+        const int32_t px = x * step + jitter(step);
+        const int32_t py = y * step + jitter(step);
+        add_point(out, px, py, 100 + int32_t(60.0 * std::sin(px * 0.006) * std::cos(py * 0.006)) + height);
+      }
+  }
+  return out;
+}
+
+// A few points far apart, and a dense cluster among them.
+source_t make_clustered_source()
+{
+  constexpr int32_t span = 1 << 18;
+  source_t out;
+  uint32_t state = 12345;
+  auto next = [&state]() {
+    state = state * 1664525u + 1013904223u;
+    return int32_t((state >> 8) % uint32_t(span));
+  };
+  for (int i = 0; i < 400; i++)
+  {
+    const int32_t x = next(), y = next(), z = next();
+    add_point(out, x, y, z);
+  }
+  for (int32_t z = 0; z < 14; z++)
+    for (int32_t y = 0; y < 14; y++)
+      for (int32_t x = 0; x < 14; x++)
+        add_point(out, 100000 + 2 * x, 100000 + 2 * y, 100000 + 2 * z);
   return out;
 }
 
@@ -409,7 +460,26 @@ template <typename Predicate> frame_summary_t render_until(dew_renderer_t *rende
   }
 }
 
+// Render until what is drawn has been the same for a while: everything wanted is loaded and has faded in.
+frame_summary_t render_until_settled(dew_renderer_t *renderer, dew_camera_t *camera, recording_consumer_t &consumer)
+{
+  uint64_t settled = 0;
+  int groups = 0;
+  auto quiet_since = std::chrono::steady_clock::now();
+  return render_until(renderer, camera, consumer, [&](const frame_summary_t &s) {
+    if (s.point_draw_size != settled || s.group_count != groups || std::count(s.types.begin(), s.types.end(), dew_dyn_points_crossfade) > 0)
+    {
+      settled = s.point_draw_size;
+      groups = s.group_count;
+      quiet_since = std::chrono::steady_clock::now();
+      return false;
+    }
+    return s.point_draw_size > 0 && std::chrono::steady_clock::now() - quiet_since >= std::chrono::milliseconds(700);
+  });
+}
+
 const char *k_path = "render_callback_test.dew";
+const char *k_overlapping_path = "render_callback_overlapping.dew";
 const char *k_unbalanced_path = "render_callback_unbalanced.dew";
 
 // Everything a test needs, torn down in the order a real consumer must use: data source first (it
@@ -463,6 +533,33 @@ struct render_fixture_t
     const double eye[3] = {center[0] + dx * d, center[1] + dy * d, center[2] + dz * d};
     const double up[3] = {0, 0, 1};
     dew_camera_look_at(camera, eye, center, up);
+  }
+
+  // All of `source` in view, with nothing held back for its distance or for the density on the screen.
+  void show_all_of(const source_t &source)
+  {
+    const double across = double(source.max_coord) * k_scale;
+    const double middle[3] = {across / 2, across / 2, across / 2};
+    const double eye[3] = {middle[0] + across * 0.5, middle[1] + across * 0.3, middle[2] + across * 3.0};
+    const double up[3] = {0, 1, 0};
+    dew_camera_look_at(camera, eye, middle, up);
+    dew_converter_data_source_set_pixel_error_threshold(data_source, 0.0001);
+    dew_converter_data_source_set_render_density_px(data_source, 0.001);
+  }
+
+  // How many cells 2^level steps of the octree's grid wide hold a point of `source`.
+  uint64_t occupied_cells(const source_t &source, int level)
+  {
+    const auto tree_config = data_source->processor.tree_config();
+    std::unordered_set<uint64_t> cells;
+    for (size_t i = 0; i < source.xyz.size(); i += 3)
+    {
+      uint64_t key = 0;
+      for (size_t n = 0; n < 3; n++)
+        key = (key << 21) | ((uint64_t(std::llround((source.xyz[i + n] * k_scale - tree_config.offset[n]) / tree_config.scale)) >> level) & 0x1FFFFF);
+      cells.insert(key);
+    }
+    return uint64_t(cells.size());
   }
 
   recording_consumer_t consumer;
@@ -666,6 +763,98 @@ TEST_CASE("render: virtual subtrees can be switched off")
   // And the dataset still renders: switching the feature off must not cost the points, it just draws
   // the leaf's own monolith instead of a virtual cut.
   REQUIRE(summary.point_draw_size > 0);
+}
+
+TEST_CASE("render: a minimum point spacing thins overlapping scans to one density, and loads no more than that takes")
+{
+  const source_t source = make_overlapping_source();
+  render_fixture_t fixture(k_overlapping_path, source, 2000);
+  fixture.show_all_of(source);
+
+  auto walker_points = [&] {
+    uint64_t points = 0;
+    double ms[8];
+    int counts[8];
+    dew_converter_data_source_get_frame_timings(fixture.data_source, &ms[0], &ms[1], &ms[2], &ms[3], &ms[4], &ms[5], &ms[6], &ms[7], &counts[0], &counts[1], &counts[2], &counts[3], &counts[4], &counts[5], &counts[6],
+                                                &points, &counts[7], nullptr);
+    return points;
+  };
+
+  const auto everything = render_until_settled(fixture.renderer, fixture.camera, fixture.consumer);
+  const uint64_t everything_walked = walker_points();
+  REQUIRE(everything.point_draw_size >= source.intensity.size());
+
+  for (const int level : {4, 5, 6})
+  {
+    CAPTURE(level);
+    // Not a power of two: it is rounded to the nearest.
+    dew_converter_data_source_set_min_point_spacing(fixture.data_source, std::ldexp(k_scale, level) * 1.2);
+    CHECK(dew_converter_data_source_get_min_point_spacing(fixture.data_source) == doctest::Approx(std::ldexp(k_scale, level)));
+    const auto thinned = render_until_settled(fixture.renderer, fixture.camera, fixture.consumer);
+    const uint64_t cells = fixture.occupied_cells(source, level);
+    MESSAGE("cells: ", cells, "  drawn: ", thinned.point_draw_size, " of ", everything.point_draw_size, "  walked: ", walker_points(), " of ", everything_walked);
+    // Every cell that holds points shows one. The coarser levels are drawn as well, and for a surface they come to
+    // about a third on top.
+    CHECK(thinned.point_draw_size >= cells);
+    CHECK(thinned.point_draw_size <= cells * 3 / 2);
+  }
+  CHECK(walker_points() < everything_walked / 4);
+
+  // And all of it is back once there is no limit.
+  dew_converter_data_source_set_min_point_spacing(fixture.data_source, 0.0);
+  CHECK(dew_converter_data_source_get_min_point_spacing(fixture.data_source) == 0.0);
+  CHECK(render_until_settled(fixture.renderer, fixture.camera, fixture.consumer).point_draw_size == everything.point_draw_size);
+}
+
+TEST_CASE("render: a minimum point spacing thins a leaf, and the virtual nodes made from it")
+{
+  // One leaf, with a cluster in it that is dense while the leaf is not. No LOD node can stand in for it: what is
+  // drawn has to come from the data itself.
+  const source_t source = make_clustered_source();
+  render_fixture_t fixture(k_unbalanced_path, source, 4000);
+  fixture.show_all_of(source);
+
+  uint32_t promoted = 0;
+  uint32_t nodes_drawn = 0;
+  auto settle = [&] {
+    const auto summary = render_until_settled(fixture.renderer, fixture.camera, fixture.consumer);
+    dew_converter_data_source_get_virtual_stats(fixture.data_source, &promoted, nullptr, nullptr, &nodes_drawn);
+    MESSAGE("virtual promoted: ", promoted, "  nodes drawn: ", nodes_drawn, "  points: ", summary.point_draw_size);
+    return summary.point_draw_size;
+  };
+
+  constexpr int level = 5;
+  const uint64_t cells = fixture.occupied_cells(source, level);
+  REQUIRE(cells < source.intensity.size() / 2);
+
+  const uint64_t all_points = settle();
+  const uint32_t all_nodes = nodes_drawn;
+  REQUIRE(promoted == 1);
+  REQUIRE(nodes_drawn > 1);
+  REQUIRE(all_points >= source.intensity.size());
+
+  dew_converter_data_source_set_min_point_spacing(fixture.data_source, std::ldexp(k_scale, level));
+  const uint64_t thinned = settle();
+  CHECK(nodes_drawn < all_nodes);
+  CHECK(thinned >= cells);
+  CHECK(thinned < all_points / 2);
+
+  // The leaf's own LOD is enough at this one: a single virtual node.
+  dew_converter_data_source_set_min_point_spacing(fixture.data_source, std::ldexp(k_scale, 14));
+  CHECK(settle() == fixture.occupied_cells(source, 14));
+  CHECK(promoted == 1);
+  CHECK(nodes_drawn == 1);
+
+  // The leaf drawn as it is stored: exactly a point per cell.
+  dew_converter_data_source_set_enable_virtual_subtrees(fixture.data_source, 0);
+  dew_converter_data_source_set_min_point_spacing(fixture.data_source, std::ldexp(k_scale, level));
+  CHECK(settle() == cells);
+  CHECK(promoted == 0);
+
+  dew_converter_data_source_set_enable_virtual_subtrees(fixture.data_source, 1);
+  dew_converter_data_source_set_min_point_spacing(fixture.data_source, 0.0);
+  CHECK(settle() == all_points);
+  CHECK(nodes_drawn == all_nodes);
 }
 
 TEST_CASE("render: the bounding-box data source emits its own line groups")

@@ -185,6 +185,9 @@ struct settings_t
   int attribute = 0;
   float screen_fraction_threshold = 0.65f;
   float render_density_px = 0.8f;
+  // Draw no more than about one point per this far, in the dataset's units: for scans that overlap.
+  bool limit_spacing = false;
+  float min_point_spacing = 0.01f;
   // 512 MB (was 64): a bigger resident budget cuts the eviction/re-upload churn that a low budget forces on
   // every camera move -- the main lever, together with non-blocking eviction, against interaction stutter.
   int gpu_memory_budget_mb = 512;
@@ -201,6 +204,8 @@ struct settings_t
 struct stats_t
 {
   uint64_t points_rendered = 0;
+  // The least spacing in effect: what was asked for, rounded as the dataset's resolution has it.
+  double point_spacing = 0;
   double tree_walk = 0, reconciliation = 0, upload = 0, refine = 0, frontier = 0, draw = 0, eviction = 0, total = 0;
   int registry_nodes = 0, active_set = 0, nodes_drawn = 0, transitioning = 0, evicted = 0, reconcile_destroyed = 0;
   int walker_nodes = 0, walker_trees_pending = 0, io_in_flight = 0;
@@ -254,6 +259,11 @@ public:
   [[nodiscard]] const std::vector<std::string> &attributes() const
   {
     return _attribute_names;
+  }
+  // How large the dataset is, corner to corner.
+  [[nodiscard]] double across() const
+  {
+    return diagonal(_aabb);
   }
   [[nodiscard]] const stats_t &stats() const
   {
@@ -398,6 +408,7 @@ public:
       }
     }
 
+    _stats.point_spacing = dew_converter_data_source_get_min_point_spacing(_points.handle());
     _stats.points_rendered = dew_converter_data_source_get_points_rendered(_points.handle());
     if (collect_timings)
     {
@@ -636,6 +647,8 @@ private:
     if (ply_import_t::is_ply(name))
       wanted.point_world_size = std::clamp(float(diagonal(_aabb) / 2000.0), k_smallest_point, k_largest_point);
 
+    wanted.min_point_spacing = float(diagonal(_aabb) / 2000.0);
+
     _ground_z = _aabb.min[2];
     const double grid_size = std::max({_aabb.max[0] - _aabb.min[0], _aabb.max[1] - _aabb.min[1]}) / 10.0;
     if (auto environment = dewpp::environment_data_source_t::create(_renderer, _ground_z, grid_size))
@@ -664,6 +677,7 @@ private:
     _applied.show_bounding_boxes = wanted.show_bounding_boxes;
     _applied.screen_fraction_threshold = initial.screen_fraction_threshold;
     _applied.render_density_px = initial.render_density_px;
+    _applied.limit_spacing = initial.limit_spacing;
     _applied.debug_transitions = initial.debug_transitions;
 
     // Frame it: the new dataset is somewhere else entirely, so keeping the old camera would look
@@ -742,6 +756,8 @@ private:
       dew_converter_data_source_set_pixel_error_threshold(source, double(wanted.screen_fraction_threshold));
     if (wanted.render_density_px != _applied.render_density_px)
       dew_converter_data_source_set_render_density_px(source, double(wanted.render_density_px));
+    if (wanted.limit_spacing != _applied.limit_spacing || wanted.min_point_spacing != _applied.min_point_spacing)
+      dew_converter_data_source_set_min_point_spacing(source, wanted.limit_spacing ? double(wanted.min_point_spacing) : 0.0);
     if (wanted.gpu_memory_budget_mb != _applied.gpu_memory_budget_mb)
       dew_converter_data_source_set_gpu_memory_budget(source, size_t(wanted.gpu_memory_budget_mb) * 1024 * 1024);
     if (wanted.max_in_flight_io != _applied.max_in_flight_io)
@@ -968,7 +984,7 @@ public:
   // A slider that has the focus moves with the arrow keys.
   [[nodiscard]] bool sliding() const
   {
-    return _threshold.focused() || _density.focused() || _budget.focused() || _in_flight.focused() || _point_size.focused() || _lod_base.focused();
+    return _threshold.focused() || _density.focused() || _spacing.focused() || _budget.focused() || _in_flight.focused() || _point_size.focused() || _lod_base.focused();
   }
 
   [[nodiscard]] ui::node_t view() const
@@ -1042,6 +1058,13 @@ public:
       rows.push_back(under("Screen fraction threshold", ui::mount(_threshold, {.value = now.screen_fraction_threshold, .min = 0.01f, .max = 1.0f, .logarithmic = true, .width = room}),
                            fmt::format("{:.2f}", now.screen_fraction_threshold)));
       rows.push_back(under("Render density (px)", ui::mount(_density, {.value = now.render_density_px, .min = 0.5f, .max = 6.0f, .width = room}), fmt::format("{:.1f}", now.render_density_px)));
+      rows.push_back(ui::mount(_limit_spacing, {.label = "Limit point spacing", .checked = now.limit_spacing}));
+      if (now.limit_spacing)
+      {
+        const float across = std::max(float(_viewer->across()), 1e-6f);
+        rows.push_back(under("Least spacing", ui::mount(_spacing, {.value = now.min_point_spacing, .min = across / 50000.0f, .max = across / 50.0f, .logarithmic = true, .width = room}),
+                             fmt::format("{:.4g}", _viewer->stats().point_spacing)));
+      }
       rows.push_back(under("GPU memory budget (MB)", ui::mount(_budget, {.value = float(now.gpu_memory_budget_mb), .min = 64.0f, .max = 4096.0f, .width = room}),
                            fmt::format("{}", now.gpu_memory_budget_mb)));
       rows.push_back(
@@ -1104,9 +1127,9 @@ public:
     auto preset_sources = _presets | std::views::transform([](ui::button_t &button) -> ui::pressable_t & { return button.press; });
     auto preset_presses = ui::subscribe<ui::press_event_t>(preset_sources);
     auto presses = ui::subscribe<ui::press_event_t>(_open_other.press, _browse.press, _open.press, _cancel.press, _arcball.press, _fps.press);
-    auto toggles = ui::subscribe<ui::toggle_event_t>(_render_points.changed, _bounding_boxes.changed, _debug_transitions.changed, _timings.changed);
+    auto toggles = ui::subscribe<ui::toggle_event_t>(_render_points.changed, _limit_spacing.changed, _bounding_boxes.changed, _debug_transitions.changed, _timings.changed);
     auto selections = ui::subscribe<ui::select_event_t>(_attribute.changed);
-    auto slides = ui::subscribe<slide_event_t>(_threshold.changed, _density.changed, _budget.changed, _in_flight.changed, _point_size.changed, _lod_base.changed);
+    auto slides = ui::subscribe<slide_event_t>(_threshold.changed, _density.changed, _spacing.changed, _budget.changed, _in_flight.changed, _point_size.changed, _lod_base.changed);
     auto edits = ui::subscribe<ui::line_edit_event_t>(_url_edit.changed, _connection_edit.changed);
     auto submits = ui::subscribe<ui::line_edit_event_t>(_url_edit.submitted, _connection_edit.submitted);
     // The scene changes without the controls being told: points stream in, a dataset arrives.
@@ -1161,6 +1184,8 @@ public:
         const auto &toggle = std::get<2>(*event);
         if (toggle.source == &_render_points)
           wanted.render_points = toggle.checked;
+        else if (toggle.source == &_limit_spacing)
+          wanted.limit_spacing = toggle.checked;
         else if (toggle.source == &_bounding_boxes)
           wanted.show_bounding_boxes = toggle.checked;
         else if (toggle.source == &_debug_transitions)
@@ -1179,6 +1204,8 @@ public:
           wanted.screen_fraction_threshold = slide.value;
         else if (slide.source == &_density)
           wanted.render_density_px = slide.value;
+        else if (slide.source == &_spacing)
+          wanted.min_point_spacing = slide.value;
         else if (slide.source == &_budget)
           wanted.gpu_memory_budget_mb = int(std::lround(slide.value));
         else if (slide.source == &_in_flight)
@@ -1241,9 +1268,9 @@ private:
   std::array<ui::button_t, k_public_datasets.size()> _presets;
   ui::button_t _open_other, _browse, _open, _cancel, _arcball, _fps;
   ui::line_edit_t _url_edit, _connection_edit;
-  ui::checkbox_t _render_points, _bounding_boxes, _debug_transitions, _timings;
+  ui::checkbox_t _render_points, _limit_spacing, _bounding_boxes, _debug_transitions, _timings;
   ui::combobox_t _attribute;
-  slider_t _threshold, _density, _budget, _in_flight, _point_size, _lod_base;
+  slider_t _threshold, _density, _spacing, _budget, _in_flight, _point_size, _lod_base;
 };
 
 // ---- the window

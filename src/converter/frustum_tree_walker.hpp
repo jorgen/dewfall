@@ -158,6 +158,7 @@ struct lod_params_t
   glm::dmat4 projection;
   double screen_fraction_threshold;
   double hysteresis = 0.15;
+  int min_cell_level = 0; // minimum point spacing (min_spacing_cell_level): do not descend past it; 0 is no minimum
 };
 
 using node_set_t = std::unordered_set<node_id_t, node_id_hash, node_id_equal>;

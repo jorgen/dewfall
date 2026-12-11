@@ -63,6 +63,9 @@ struct dew_converter_data_source_t
   // cell. Each node is drawn thinned so its points sit ~this far apart on screen -> uniform density
   // independent of source density / tree depth. Larger = sparser/crisper, smaller = denser/solid.
   double render_density_px = 0.8;
+  // No two points drawn much closer together than this, in the dataset's units; 0 is no limit. Unlike the
+  // density it does not depend on the camera, so nothing finer is loaded either.
+  double min_point_spacing = 0.0;
   size_t gpu_memory_budget = 512 * 1024 * 1024;
   uint64_t point_budget = 10'000'000;
   // Streaming throughput. Loads are issued closest-first, so a freshly-exposed near region has to catch up

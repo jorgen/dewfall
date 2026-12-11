@@ -100,11 +100,14 @@ inline bool attribute_should_normalize(dew_type_t type, dew_components_t compone
 }
 
 // Draw count for a coarse->fine LOD-ordered node: the prefix down to the finest level its nearest point needs,
-// from target on-screen point spacing (render_density_px). Shared by stored + virtual nodes.
-inline uint32_t lod_draw_size_from_prefix(const std::array<uint32_t, 64> &prefix_count, uint32_t point_count, double cached_distance, double proj_yy, int viewport_height, double tree_scale, double render_density_px)
+// from target on-screen point spacing (render_density_px), and never finer than one point per cell of
+// 2^min_cell_level grid steps (the minimum point spacing; 0 is none). Shared by stored + virtual nodes.
+inline uint32_t lod_draw_size_from_prefix(const std::array<uint32_t, 64> &prefix_count, uint32_t point_count, double cached_distance, double proj_yy, int viewport_height, double tree_scale, double render_density_px, int min_cell_level)
 {
   if (point_count == 0)
     return 0;
+  if (min_cell_level > 0)
+    point_count = std::clamp(prefix_count[size_t(std::min(min_cell_level, 63))], 1u, point_count);
   if (cached_distance <= 0.0 || tree_scale <= 0.0)
     return point_count;
   const double px_per_meter = proj_yy * 0.5 * double(viewport_height) / cached_distance;

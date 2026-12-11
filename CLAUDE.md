@@ -287,6 +287,13 @@ Files in `src/converter/` that bridge converter and renderer:
 - `native_node_data_loader.hpp/cpp` — async node data loading from disk
 - `worker_node_data_loader.hpp/cpp` — wasm decode-worker loading path (globalThis.__dewDecodePool)
 
+**Minimum point spacing** (`dew_converter_data_source_set_min_point_spacing`, off by default): for data that is far
+denser in places, such as overlapping scans. Leaves split by point count, so a dense region's LOD nodes are dense too
+and drawing only LOD nodes would not even it out; a fixed spacing does. It becomes a cell level of the octree's grid
+(`min_spacing_cell_level`, `lod_quantize.hpp`). The tree walk and the virtual nodes stop at the first level whose LOD
+cells are no wider than that, so what is below is never loaded, and a leaf above it draws only the prefix of its
+coarse-to-fine order that has one point per such cell.
+
 ### OpenGL Example
 
 `examples/renderer/` contains a full OpenGL implementation:
