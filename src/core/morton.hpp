@@ -509,7 +509,7 @@ inline void morton_upcast(const morton_t<T1, C1> &a, const morton::morton192_t &
   {
     b.data[0] |= (min.data[0] & (~T2(0) << (sizeof(T2) * 4)));
   }
-  if constexpr (C1 == 1 && C2 > C1)
+  if constexpr (C1 == 1 && sizeof(T2) * C2 > sizeof(T1) * C1)
   {
     b.data[0] |= T2((~T1(0)) << (sizeof(T1) * 8 - ((sizeof(T1) * 8) % 3))) & min.data[0];
   }

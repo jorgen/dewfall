@@ -717,8 +717,9 @@ static void quantize_subset(storage_handler_t &cache, const points_subset_t &sub
   const dew_blob_t source_buffer = morton_buffer_for_subset(subset_data.data, subset_data.header.point_format.type, offset, point_count);
 
   assert(buffer_is_subset(subset_data.data, source_buffer));
-  morton::morton192_t subset_min = morton::morton_and(morton::morton_negate(morton::morton_mask_create<uint64_t, 3>(lod - 1)), subset_data.header.morton_min);
-  find_indices_to_quantize(subset.input_id, subset_min, subset_data.header.point_format.type, source_buffer, offset, point_count, lod_quantize_mask_width(lod), random_offsets, morton_to_lod);
+  // The source's own minimum, not the node's: a small leaf's codes are narrower than the node's cell is wide, and all
+  // the bits above them are only in there.
+  find_indices_to_quantize(subset.input_id, subset_data.header.morton_min, subset_data.header.point_format.type, source_buffer, offset, point_count, lod_quantize_mask_width(lod), random_offsets, morton_to_lod);
 }
 
 template <typename T, size_t N>

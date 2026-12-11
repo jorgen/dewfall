@@ -653,3 +653,29 @@ TEST_CASE("set_name_in_morton does not write out of bounds at high magnitude")
   (void)reply;
   REQUIRE(true);
 }
+
+TEST_CASE("morton: upcasting gives back every bit that downcasting took")
+{
+  morton::morton192_t world{};
+  const uint64_t position[3] = {0x0123456789abcdefull, 0x0fedcba987654321ull, 0x0aaaaaaaaaaaaaaaull};
+  morton::encode(position, world);
+  morton::morton32_t narrow;
+  morton::morton_downcast(world, narrow);
+
+  morton::morton192_t back192{};
+  morton::morton_upcast(narrow, world, back192);
+  CHECK(back192 == world);
+
+  morton::morton128_t expected128{}, back128{};
+  morton::morton_downcast(world, expected128);
+  morton::morton_upcast(narrow, world, back128);
+  // Bits 126 and 127 are not used in a code of 128 bits.
+  back128.data[1] &= ~uint64_t(0) >> 2;
+  CHECK(back128 == expected128);
+
+  morton::morton64_t expected64{}, back64{};
+  morton::morton_downcast(world, expected64);
+  morton::morton_upcast(narrow, world, back64);
+  back64.data[0] &= ~uint64_t(0) >> 1;
+  CHECK(back64 == expected64);
+}

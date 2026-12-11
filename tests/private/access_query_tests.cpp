@@ -32,12 +32,15 @@
 #include <dew/converter/converter.h>
 #include <dew/core/default_attribute_names.h>
 
+#include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <atomic>
 #include <condition_variable>
 #include <cstring>
 #include <mutex>
+#include <set>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -784,4 +787,128 @@ TEST_CASE("access: request status is idempotent and survives release-after-cance
   dew_request_cancel(request);
   REQUIRE(dew_request_status(request) == terminal); // cancelling a finished request changes nothing
   dew_request_release(request);
+}
+
+// A leaf of few points, or one, is stored with only the low bits of its codes; what is above them is in the node's
+// header. The LOD nodes over it have to be given all of them, or its points turn up somewhere else in those.
+namespace
+{
+constexpr uint32_t k_lone_points = 200;
+uint32_t g_lone_emitted = 0;
+
+// A dense block, and points far from it and from each other: each of those ends up in a leaf of its own.
+void lone_point(uint32_t index, int32_t (&xyz)[3])
+{
+  if (index >= k_lone_points)
+  {
+    index -= k_lone_points;
+    xyz[0] = int32_t(index % k_grid);
+    xyz[1] = int32_t(index / k_grid % k_grid);
+    xyz[2] = int32_t(index / k_grid / k_grid);
+    return;
+  }
+  uint32_t random = index * 2654435761u + 12345u;
+  for (int32_t &value : xyz)
+  {
+    random = random * 1664525u + 1013904223u;
+    value = int32_t(random >> 4);
+  }
+}
+
+constexpr uint32_t k_lone_total = k_lone_points + k_point_count;
+} // namespace
+
+TEST_CASE("access: the points of a small leaf are in the same place at every level of detail")
+{
+  const char *path = "access_lone_points_test.dew";
+  std::remove(path);
+  dew_error_t *error = nullptr;
+  auto *converter = dew_converter_create(path, strlen(path), dew_open_file_semantics_truncate, &error);
+  REQUIRE(converter);
+  dew_converter_file_convert_callbacks_t callbacks{};
+  callbacks.pre_init = [](const char *, size_t, dew_error_t **) {
+    dew_converter_file_pre_init_info_t info{};
+    info.approximate_point_count = k_lone_total;
+    info.found_point_count = 1;
+    info.approximate_point_size_bytes = 12;
+    info.scale[0] = info.scale[1] = info.scale[2] = k_spacing;
+    info.found_scale = 1;
+    return info;
+  };
+  callbacks.init = [](const char *, size_t, dew_converter_header_t *header, dew_attributes_t *attributes, void **, dew_error_t **) {
+    header->point_count = k_lone_total;
+    for (int i = 0; i < 3; i++)
+    {
+      header->offset[i] = 0.0;
+      header->scale[i] = k_spacing;
+      header->min[i] = 0.0;
+      header->max[i] = double(1u << 28);
+    }
+    dew_attributes_add_attribute(attributes, DEW_ATTRIBUTE_XYZ, uint32_t(strlen(DEW_ATTRIBUTE_XYZ)), dew_type_i32, dew_components_3);
+    g_lone_emitted = 0;
+  };
+  callbacks.convert_data = [](void *, const dew_converter_header_t *, const dew_attribute_t *, uint32_t, uint32_t max_points, dew_blob_t *buffers, uint32_t, uint32_t *points_read, uint8_t *done, dew_error_t **) {
+    const uint32_t n = std::min(k_lone_total - g_lone_emitted, max_points);
+    auto *out = static_cast<int32_t *>(buffers[0].data);
+    for (uint32_t i = 0; i < n; i++)
+    {
+      int32_t xyz[3];
+      lone_point(g_lone_emitted + i, xyz);
+      memcpy(out + size_t(i) * 3, xyz, sizeof(xyz));
+    }
+    g_lone_emitted += n;
+    *points_read = n;
+    *done = g_lone_emitted >= k_lone_total ? 1 : 0;
+  };
+  dew_converter_set_file_converter_callbacks(converter, callbacks);
+  dew_converter_set_node_point_limit(converter, 20);
+  dew_converter_str_buffer name{"lone", 4};
+  dew_converter_add_data_file(converter, &name, 1);
+  dew_converter_wait_idle(converter);
+  REQUIRE(dew_converter_status(converter) == dew_conversion_status_completed);
+  dew_converter_destroy(converter);
+
+  std::set<std::array<int64_t, 3>> source;
+  for (uint32_t i = 0; i < k_lone_total; i++)
+  {
+    int32_t xyz[3];
+    lone_point(i, xyz);
+    source.insert({xyz[0], xyz[1], xyz[2]});
+  }
+
+  dataset_handle_t dataset(path);
+  REQUIRE(dataset.handle != nullptr);
+  REQUIRE(dew_dataset_state(dataset.handle) == dew_dataset_ready);
+  dew_dataset_info_t info{};
+  dew_dataset_get_info(dataset.handle, &info);
+  uint64_t checked = 0;
+  for (int lod = 0; lod <= info.root_lod; lod++)
+  {
+    dew_region_request_t spec{};
+    for (int i = 0; i < 3; i++)
+    {
+      spec.aabb_min[i] = -1e10;
+      spec.aabb_max[i] = 1e10;
+    }
+    spec.lod_mode = dew_lod_level;
+    spec.lod = lod;
+    spec.position_format = dew_position_r64_absolute;
+    spec.clip_mode = dew_clip_node;
+    auto *request = dew_dataset_request_region(dataset.handle, &spec, &error);
+    REQUIRE(request != nullptr);
+    REQUIRE(dew_request_wait(request, -1) == dew_request_completed);
+    dew_request_result_t result{};
+    REQUIRE(dew_request_get_result(request, &result) == 1);
+    const auto *positions = static_cast<const double *>(result.buffers[0].data);
+    uint64_t misplaced = 0;
+    for (uint64_t i = 0; i < result.point_count; i++)
+      misplaced += !source.contains({std::llround(positions[i * 3]), std::llround(positions[i * 3 + 1]), std::llround(positions[i * 3 + 2])});
+    CAPTURE(lod);
+    CAPTURE(result.point_count);
+    CHECK(misplaced == 0);
+    checked += result.point_count;
+    dew_request_release(request);
+  }
+  CHECK(checked > k_lone_total);
+  std::remove(path);
 }
