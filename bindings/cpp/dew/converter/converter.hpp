@@ -10,6 +10,7 @@
 
 #include <dew/converter/converter.h>
 #include <dew/core/error.hpp>
+#include <dew/core/format.h>
 
 #include <array>
 #include <cstdint>
@@ -119,6 +120,31 @@ public:
   //  In-RAM decompressed read-cache budget (default 256MB). Also the seam a render/query consumer tunes.
   void set_read_cache_bytes(uint64_t max_bytes) const;
 
+  //  Size the DECOMPRESSED blob cache (default 256 MB).
+  //
+  //  Distinct from the read cache above, and on a large conversion it matters more. The read cache
+  //  holds COMPRESSED bytes: a hit there still costs a full zstd decompress, every time. This one holds
+  //  the decoded bytes, so a hit costs a lookup.
+  //
+  //  Leaf collapse re-reads a chunk unit once per leaf it spans, so the same blob is decoded over and
+  //  over. Measured on a 70M-point conversion with a 4 GB read cache and this left at its default:
+  //  1.2M reads, 48% of them "cache hits" that decompressed again, 2798 CPU-seconds inflating 115 GB --
+  //  about 60% of all CPU the conversion used. Decoded data is several times larger than compressed, so
+  //  size this generously or it holds almost nothing.
+  void set_decompressed_cache_bytes(uint64_t max_bytes) const;
+
+  //  Write a JSON record of THIS RUN to `path`: phase timings, collapse and LOD breakdowns, the
+  //  three-way read split, decompression volume, and the io counters. Returns 1 on success.
+  //
+  //  Distinct from dew info, which describes the finished DATASET. This describes the conversion, so
+  //  two runs can be diffed -- which is the only way some of these problems are visible at all. The
+  //  aggregate hit rate read 99.5% on a run spending most of its CPU re-inflating blobs, because a
+  //  decoded-cache hit and a re-inflating hit counted the same; read.decoded_hits against
+  //  read.recompressed_hits, and decompress.cores against wall, are what separate them.
+  //
+  //  Call before dew_converter_destroy.
+  result_t<uint8_t> write_stats(std::string_view path) const;
+
   void set_upload_callbacks(dew_converter_upload_callbacks_t callbacks, void * callbacks_user_ptr) const;
 
   //  Snapshot of upload/cache-tier state (approximate counters; safe any time). Returns false when the
@@ -154,6 +180,46 @@ public:
   //  substantial size cost). Must be called before dew_converter_add_data_file.
   void set_lod_all_attributes(uint8_t all) const;
 
+  //  Keep the dataset MUTABLE: do not seal it when the input runs out.
+  //
+  //  Normally a tree is sealed as soon as the converter can prove no more points can land in its morton
+  //  range, and sealing is what makes it uploadable and then evictable from the local cache -- which is
+  //  also what makes it impossible to add to. A mutable dataset stays open: ingest can span sessions
+  //  (reopen with dew_open_file_semantics_open_existing and add more files), and nothing is uploaded
+  //  until it is sealed. Collapse and LOD still run, so it reads and renders like any other dataset.
+  //
+  //  Unlike the tree-initialization setters, this may be called on a dataset that has already been
+  //  converted and reopened -- that is its purpose. The mode persists in the dataset.
+  //
+  //  Call dew_converter_finalize to end it.
+  void set_mutable(uint8_t is_mutable) const;
+
+  //  1 while the dataset is mutable (including one reopened in that state).
+  uint8_t is_mutable() const;
+
+  //  End mutable mode: seal the dataset, and in destination mode ship it.
+  //
+  //  Blocks until everything in flight has landed, every eligible tree has been marked final, and the
+  //  upload backlog has drained. After this the dataset is exactly what an ordinary conversion
+  //  produces, and it will no longer accept new input -- a later add_data_file routes points into
+  //  finalized trees, which is a hard error.
+  //
+  //  Idempotent-ish: calling it on a dataset that is not mutable simply drains, like wait_idle.
+  void finalize() const;
+
+  //  Declare an attribute the dataset does not have yet, and the existing attribute to join it on.
+  //  Values are buffered until dew_converter_commit_attributes. Returns 0 and sets the converter to
+  //  the error state if the dataset is not mutable, the name is already taken, or the key attribute
+  //  is not a single-component integer type.
+  uint8_t add_attribute(std::string_view name, std::string_view key_attribute, dew_type_t type, dew_components_t components) const;
+
+  //  Apply every declared attribute to every unit of the dataset and drop the buffered values.
+  //
+  //  Reads each unit's key buffer, writes one new blob per unit per attribute, and leaves the rest of
+  //  the unit's blobs exactly where they were. Blocks until it has landed. Cost is one read and one
+  //  write of one attribute per unit -- it does NOT recompress the units' other attributes.
+  void commit_attributes() const;
+
   //  Read/sort chunk byte target (default 64 MiB): the converter ingests each input in chunks of about
   //  this many bytes (computed from the file's per-point width, never below the node point limit,
   //  capped at 8M points per chunk). Larger chunks amortize source reads and sorting; the octree still
@@ -173,6 +239,9 @@ public:
   std::optional<dew_converter_perf_stats_t> get_perf_stats() const;
 
   std::optional<dew_converter_perf_stats_t> get_live_perf_stats() const;
+
+  // Not wrapped -- call the C function directly with get():
+  //   dew_converter_add_data_for_attribute
 
 private:
   dew_converter_t *_handle = nullptr;
@@ -218,6 +287,20 @@ inline void converter_t::set_cache_max_bytes(uint64_t max_bytes) const
 inline void converter_t::set_read_cache_bytes(uint64_t max_bytes) const
 {
   dew_converter_set_read_cache_bytes(_handle, max_bytes);
+}
+
+inline void converter_t::set_decompressed_cache_bytes(uint64_t max_bytes) const
+{
+  dew_converter_set_decompressed_cache_bytes(_handle, max_bytes);
+}
+
+inline result_t<uint8_t> converter_t::write_stats(std::string_view path) const
+{
+  detail::error_out_t error_;
+  uint8_t return_ = dew_converter_write_stats(_handle, path.data(), static_cast<uint32_t>(path.size()), error_.slot());
+  if (error_.set())
+    return std::unexpected(error_.take("dew_converter_write_stats failed"));
+  return return_;
 }
 
 inline void converter_t::set_upload_callbacks(dew_converter_upload_callbacks_t callbacks, void * callbacks_user_ptr) const
@@ -275,6 +358,33 @@ inline void converter_t::set_tree_scale(double scale) const
 inline void converter_t::set_lod_all_attributes(uint8_t all) const
 {
   dew_converter_set_lod_all_attributes(_handle, all);
+}
+
+inline void converter_t::set_mutable(uint8_t is_mutable) const
+{
+  dew_converter_set_mutable(_handle, is_mutable);
+}
+
+inline uint8_t converter_t::is_mutable() const
+{
+  uint8_t return_ = dew_converter_is_mutable(_handle);
+  return return_;
+}
+
+inline void converter_t::finalize() const
+{
+  dew_converter_finalize(_handle);
+}
+
+inline uint8_t converter_t::add_attribute(std::string_view name, std::string_view key_attribute, dew_type_t type, dew_components_t components) const
+{
+  uint8_t return_ = dew_converter_add_attribute(_handle, name.data(), static_cast<uint32_t>(name.size()), key_attribute.data(), static_cast<uint32_t>(key_attribute.size()), type, components);
+  return return_;
+}
+
+inline void converter_t::commit_attributes() const
+{
+  dew_converter_commit_attributes(_handle);
 }
 
 inline void converter_t::set_read_chunk_bytes(uint64_t bytes) const
