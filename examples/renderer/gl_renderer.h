@@ -225,6 +225,24 @@ public:
   bool is_initialized = false;
 };
 
+class gl_depth_reader : public gl_frame_handler
+{
+public:
+  ~gl_depth_reader() override;
+  void initialize() override;
+  void begin(int viewport_width, int viewport_height);
+  std::vector<float> end(int x, int y, int width, int height);
+
+  GLuint vao = 0;
+  GLuint program = 0;
+  GLint uniform_depths = 0;
+  GLint uniform_corner = 0;
+  GLuint framebuffers[2] = {};
+  GLuint textures[2] = {};
+  GLint shown_framebuffer = 0;
+  bool is_initialized = false;
+};
+
 enum class clear
 {
   none = 0,
@@ -241,9 +259,10 @@ public:
   void draw(clear clear, int viewport_width, int viewport_height);
   // A plane through `center` that `up` is the normal of, as far as `radius`, over what draw() drew.
   void draw_plane(const double (&center)[3], const double (&up)[3], double radius);
+  // The depths in front of each pixel of a part of the picture, bottom row first, with only the points drawn and each
+  // `point_size` large; infinite where there are none. What was drawn before stays as it is.
+  std::vector<double> point_depths(int x, int y, int width, int height, int viewport_width, int viewport_height, float point_size);
 
-  // Leave out all that is not points.
-  bool points_only = false;
   float point_world_size = 0.05f;
   float lod_scale_base = 1.1f;
   // Pixels at the viewport's left edge that the application draws its own controls over. The scene
@@ -274,6 +293,8 @@ private:
   void modify_texture(struct dew_buffer_t *buffer, void *texture_user_ptr, enum dew_texture_type_t buffer_texture_type, int offset[3], int size[3], void *data);
   void destroy_texture(void *texture_user_ptr);
 
+  // Leave out all that is not points.
+  bool points_only = false;
   dew_renderer_t *renderer;
   dew_camera_t *camera;
   std::vector<gl_frame_handler *> frame_handlers;
@@ -290,6 +311,7 @@ private:
   gl_origin_anchor_handler origin_anchor_handler;
   gl_environment_handler environment_handler;
   gl_plane_handler plane_handler;
+  gl_depth_reader depth_reader;
 };
 
 #endif // FRUSTUM_GL_RENDERER_H

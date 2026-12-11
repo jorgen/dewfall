@@ -1,0 +1,371 @@
+#ifndef RENDERER_EXAMPLE_VIEW_CAMERA_H
+#define RENDERER_EXAMPLE_VIEW_CAMERA_H
+
+#include "gl_renderer.h"
+#include "plane_fit.h"
+
+#include <dew/render/aabb.h>
+#include <dew/render/camera.h>
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstring>
+#include <iterator>
+#include <limits>
+#include <memory>
+#include <optional>
+#include <string>
+#include <tuple>
+#include <vector>
+
+constexpr std::array<const char *, 6> k_up_axes = {"+X", "-X", "+Y", "-Y", "+Z", "-Z"};
+constexpr int k_default_up_axis = 4;
+
+// A part of the scene's box, in fractions of it from its top left.
+struct area_t
+{
+  double left = 0, top = 0, right = 0, bottom = 0;
+};
+
+inline double diagonal(const dew_aabb_t &aabb)
+{
+  return std::hypot(aabb.max[0] - aabb.min[0], aabb.max[1] - aabb.min[1], aabb.max[2] - aabb.min[2]);
+}
+
+inline vec3d_t middle(const dew_aabb_t &aabb)
+{
+  return {(aabb.min[0] + aabb.max[0]) * 0.5, (aabb.min[1] + aabb.max[1]) * 0.5, (aabb.min[2] + aabb.max[2]) * 0.5};
+}
+
+class view_camera_t
+{
+public:
+  explicit view_camera_t(dew_camera_t *camera)
+    : _camera(camera)
+  {
+  }
+
+  void set_viewport(int width, int height)
+  {
+    _width = width;
+    _height = height;
+    set_perspective();
+  }
+
+  void show(const dew_aabb_t &aabb, int up_axis)
+  {
+    for (int n = 0; n < 3; n++)
+      std::tie(_aabb.min[n], _aabb.max[n]) = std::minmax(aabb.min[n], aabb.max[n]);
+    set_perspective();
+    set_up_axis(up_axis);
+  }
+
+  void set_up_axis(int axis)
+  {
+    _up_index = size_t(axis / 2);
+    _up = {};
+    _up[_up_index] = axis % 2 == 0 ? 1.0 : -1.0;
+    _ground = lowest(_aabb.min, _aabb.max);
+    reset();
+  }
+
+  void reset()
+  {
+    double direction[3] = {};
+    direction[(_up_index + 2) % 3] = -1.0;
+    dew_camera_look_at_aabb(_camera, &_aabb, direction, _up.data());
+    if (_fps)
+      look_around();
+    else
+      orbit_around(middle(_aabb));
+  }
+
+  void set_orbiting(bool orbiting)
+  {
+    if (orbiting == bool(_arcball))
+      return;
+    if (!orbiting)
+    {
+      look_around();
+      return;
+    }
+    // Orbit a point ahead of where the FPS camera stands, half the dataset's diagonal away.
+    double eye[3], forward[3];
+    dew_camera_get_eye(_camera, eye);
+    dew_camera_get_forward(_camera, forward);
+    const double distance = diagonal(_aabb) * 0.5;
+    orbit_around({eye[0] + forward[0] * distance, eye[1] + forward[1] * distance, eye[2] + forward[2] * distance});
+  }
+
+  void rotate(float dx, float dy)
+  {
+    if (_arcball)
+      dew_arcball_rotate(_arcball.get(), dx, dy, 0.0f);
+    else if (_fps)
+      dew_fps_rotate(_fps.get(), dx, dy, 0.0f);
+  }
+  void roll(float by)
+  {
+    if (_arcball)
+      dew_arcball_rotate(_arcball.get(), 0.0f, 0.0f, by);
+    else if (_fps)
+      dew_fps_rotate(_fps.get(), 0.0f, 0.0f, by);
+  }
+  void pan(float dx, float dy)
+  {
+    if (_arcball)
+      dew_arcball_pan(_arcball.get(), dx, dy);
+  }
+  void pan_ground(float dx, float dy)
+  {
+    if (_arcball)
+      dew_arcball_pan_ground(_arcball.get(), dx, dy);
+  }
+  void dolly(float by)
+  {
+    if (_arcball)
+      dew_arcball_dolly(_arcball.get(), by);
+  }
+  void zoom(float by)
+  {
+    if (_arcball)
+      dew_arcball_zoom(_arcball.get(), by);
+  }
+  void walk(int right, int up, int back)
+  {
+    constexpr float step = 1.3f;
+    if (_fps)
+      dew_fps_move(_fps.get(), float(right) * step, float(up) * step, float(back) * step);
+  }
+
+  // Orbit in the level plane again, around the same center.
+  void level()
+  {
+    if (!_arcball)
+      return;
+    double center[3];
+    dew_arcball_get_center(_arcball.get(), center);
+    dew_arcball_set_plane(_arcball.get(), center, _up.data());
+    _fitted.reset();
+    _orbit_error.clear();
+  }
+  // Orbit on the other side of the plane, looking at it from there.
+  void flip()
+  {
+    if (_arcball)
+      dew_arcball_flip_plane(_arcball.get());
+  }
+  // How many degrees the plane the camera orbits in is off level.
+  [[nodiscard]] double tilt() const
+  {
+    vec3d_t up = _up;
+    if (_arcball)
+      dew_arcball_get_up_axis(_arcball.get(), up.data());
+    const double length = std::sqrt(plane_fit_detail::dot(up, up));
+    return std::acos(std::clamp(std::abs(plane_fit_detail::dot(_up, up)) / length, 0.0, 1.0)) * 180.0 / 3.14159265358979323846;
+  }
+  // The plane of the area that was picked last, if the camera orbits in it.
+  [[nodiscard]] const std::optional<fitted_plane_t> &fitted() const
+  {
+    return _fitted;
+  }
+  // Why the last area gave no plane; empty when it did.
+  [[nodiscard]] const std::string &orbit_error() const
+  {
+    return _orbit_error;
+  }
+
+  // Fit a plane to the points that are seen in `area` and make it the one the arcball orbits in, around their middle.
+  void orbit_points_in(const area_t &area, gl_renderer &gl)
+  {
+    if (!_arcball)
+      return;
+    const int left = std::clamp(int(std::floor(area.left * _width)), 0, _width - 1);
+    const int right = std::clamp(int(std::ceil(area.right * _width)), left + 1, _width);
+    const int bottom = std::clamp(int(std::floor((1.0 - area.bottom) * _height)), 0, _height - 1);
+    const int top = std::clamp(int(std::ceil((1.0 - area.top) * _height)), bottom + 1, _height);
+    const int width = right - left, height = top - bottom;
+
+    double view[16], projection[16], eye[3];
+    dew_camera_get_view_matrix(_camera, view);
+    dew_camera_get_perspective_matrix(_camera, projection);
+    dew_camera_get_eye(_camera, eye);
+    // The scene's depth range reaches from next to the eye to the horizon, which leaves little precision for the
+    // points. They get one that fits the dataset.
+    {
+      double nearest = 0, farthest = 0;
+      for (int n = 0; n < 3; n++)
+      {
+        const double outside = std::max({_aabb.min[n] - eye[n], eye[n] - _aabb.max[n], 0.0});
+        const double across = std::max(std::abs(_aabb.min[n] - eye[n]), std::abs(_aabb.max[n] - eye[n]));
+        nearest += outside * outside;
+        farthest += across * across;
+      }
+      const double far_plane = std::sqrt(farthest) + diagonal(_aabb);
+      // The distance to the box is not the depth, which is less off to the sides.
+      const double near_plane = std::max(std::sqrt(nearest) * 0.25, far_plane * 1e-4);
+      double fitted[16];
+      std::memcpy(fitted, projection, sizeof(fitted));
+      fitted[10] = -(far_plane + near_plane) / (far_plane - near_plane);
+      fitted[14] = -2.0 * far_plane * near_plane / (far_plane - near_plane);
+      dew_camera_set_perspective_matrix(_camera, fitted);
+    }
+
+    // Once as single pixels, which are where the points are. Between them what is behind shows through: so once more
+    // as discs large enough to close the gaps, and a point that is well behind those is not one that is seen.
+    const std::vector<double> depths = gl.point_depths(left, bottom, width, height, _width, _height, 0.0f);
+    std::vector<double> found;
+    std::copy_if(depths.begin(), depths.end(), std::back_inserter(found), [](double depth) { return std::isfinite(depth); });
+    std::vector<vec3d_t> points;
+    if (!found.empty())
+    {
+      std::nth_element(found.begin(), found.begin() + std::ptrdiff_t(found.size() / 2), found.end());
+      constexpr double disc_pixels = 8.0;
+      const double disc = disc_pixels * found[found.size() / 2] / (projection[5] * _height / 2.0);
+      const std::vector<double> surface = gl.point_depths(left, bottom, width, height, _width, _height, float(disc));
+      // Every so many of them is as good as all of a large area.
+      const size_t step = std::max<size_t>(found.size() / 200000, 1);
+      size_t seen = 0;
+      for (int y = 0; y < height; y++)
+        for (int x = 0; x < width; x++)
+        {
+          const size_t i = size_t(y) * size_t(width) + size_t(x);
+          if (!std::isfinite(depths[i]) || depths[i] > surface[i] + 2.0 * disc || seen++ % step != 0)
+            continue;
+          // In the camera's own space, and from there to the dataset's: the view only turns and moves.
+          const double at[3] = {((left + x + 0.5) / _width * 2.0 - 1.0) * depths[i] / projection[0], ((bottom + y + 0.5) / _height * 2.0 - 1.0) * depths[i] / projection[5], -depths[i]};
+          points.push_back({eye[0] + view[0] * at[0] + view[1] * at[1] + view[2] * at[2], eye[1] + view[4] * at[0] + view[5] * at[1] + view[6] * at[2],
+                            eye[2] + view[8] * at[0] + view[9] * at[1] + view[10] * at[2]});
+        }
+    }
+    dew_camera_set_perspective_matrix(_camera, projection);
+
+    auto plane = fit_plane(points);
+    if (!plane)
+    {
+      _orbit_error = points.empty() ? "There are no points in that area." : "The points in that area do not make out a plane.";
+      return;
+    }
+    // Up is up where the plane is anything like level, and otherwise the side that it is seen from.
+    const vec3d_t to_eye = {eye[0] - plane->center[0], eye[1] - plane->center[1], eye[2] - plane->center[2]};
+    const double upwards_along_axis = plane_fit_detail::dot(_up, plane->normal);
+    const double upwards = std::abs(upwards_along_axis) > 0.5 ? upwards_along_axis : plane_fit_detail::dot(plane->normal, to_eye);
+    if (upwards < 0.0)
+      for (double &n : plane->normal)
+        n = -n;
+    dew_arcball_set_plane(_arcball.get(), plane->center.data(), plane->normal.data());
+    _orbit_error.clear();
+    _fitted = plane;
+  }
+
+  void draw_plane(gl_renderer &gl) const
+  {
+    if (!_arcball)
+      return;
+    double center[3], up[3], eye[3];
+    dew_arcball_get_center(_arcball.get(), center);
+    dew_arcball_get_up_axis(_arcball.get(), up);
+    dew_camera_get_eye(_camera, eye);
+    // As large on the screen at any distance.
+    gl.draw_plane(center, up, std::hypot(eye[0] - center[0], eye[1] - center[1], eye[2] - center[2]) * 0.35);
+  }
+
+  [[nodiscard]] std::optional<vec3d_t> orbit_center() const
+  {
+    if (!_arcball)
+      return std::nullopt;
+    vec3d_t center;
+    dew_arcball_get_center(_arcball.get(), center.data());
+    return center;
+  }
+  [[nodiscard]] const dew_aabb_t &aabb() const
+  {
+    return _aabb;
+  }
+  [[nodiscard]] const vec3d_t &up() const
+  {
+    return _up;
+  }
+  [[nodiscard]] double ground() const
+  {
+    return _ground;
+  }
+  [[nodiscard]] double grid_size() const
+  {
+    const size_t a = (_up_index + 1) % 3, b = (_up_index + 2) % 3;
+    return std::max(_aabb.max[a] - _aabb.min[a], _aabb.max[b] - _aabb.min[b]) / 10.0;
+  }
+  [[nodiscard]] bool lower_ground(const double (&min)[3], const double (&max)[3])
+  {
+    if (min[0] == std::numeric_limits<double>::max())
+      return false;
+    const double found = lowest(min, max);
+    if (!(found < _ground))
+      return false;
+    _ground = found;
+    return true;
+  }
+
+private:
+  struct arcball_deleter_t
+  {
+    void operator()(dew_arcball_t *arcball) const
+    {
+      dew_arcball_destroy(arcball);
+    }
+  };
+  struct fps_deleter_t
+  {
+    void operator()(dew_fps_t *fps) const
+    {
+      dew_fps_destroy(fps);
+    }
+  };
+
+  [[nodiscard]] double lowest(const double (&min)[3], const double (&max)[3]) const
+  {
+    return std::min(_up[_up_index] * min[_up_index], _up[_up_index] * max[_up_index]);
+  }
+
+  // The depth range fits datasets from some metres to kilometres across. One that is smaller than that
+  // (an object, in metres) or larger (a scene, in millimetres) gets a range of its own size.
+  void set_perspective()
+  {
+    const double across = diagonal(_aabb);
+    const double nearest = across > 0.0 ? std::min(0.1, across / 1000.0) : 0.1;
+    dew_camera_set_perspective(_camera, 45, _width, _height, nearest, std::max(100000.0, across * 10.0));
+  }
+
+  void look_around()
+  {
+    _arcball.reset();
+    _fitted.reset();
+    _orbit_error.clear();
+    _fps.reset(dew_fps_create(_camera));
+  }
+
+  void orbit_around(const vec3d_t &center)
+  {
+    _fps.reset();
+    _fitted.reset();
+    _orbit_error.clear();
+    _arcball.reset(dew_arcball_create(_camera, center.data()));
+    dew_arcball_set_up_axis(_arcball.get(), _up.data());
+  }
+
+  dew_camera_t *_camera;
+  std::unique_ptr<dew_arcball_t, arcball_deleter_t> _arcball;
+  std::unique_ptr<dew_fps_t, fps_deleter_t> _fps;
+  std::optional<fitted_plane_t> _fitted;
+  std::string _orbit_error;
+  dew_aabb_t _aabb{};
+  vec3d_t _up = {0.0, 0.0, 1.0};
+  size_t _up_index = 2;
+  double _ground = 0;
+  int _width = 1;
+  int _height = 1;
+};
+
+#endif // RENDERER_EXAMPLE_VIEW_CAMERA_H

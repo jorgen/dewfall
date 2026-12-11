@@ -222,6 +222,16 @@ body {
   cursor: grabbing;
 }
 
+.viewer--picking .viewer__canvas {
+  cursor: crosshair;
+}
+.viewer__picked {
+  position: absolute;
+  border: 1.5px solid rgb(255, 184, 64);
+  background: rgba(255, 184, 64, 0.15);
+  pointer-events: none;
+}
+
 .viewer__overlay {
   position: absolute;
   top: 12px;
@@ -364,6 +374,26 @@ body {
   text-transform: uppercase;
   letter-spacing: 0.6px;
   color: var(--muted);
+}
+.controls__buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.controls__buttons .btn {
+  margin-top: 0;
+  padding: 6px 12px;
+  font-size: 13px;
+}
+.controls__error {
+  margin: 0;
+  color: var(--error);
+  font-size: 12px;
+}
+.controls__timings {
+  margin: 0;
+  font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;
+  color: var(--text);
 }
 .controls__hint {
   margin: 0;

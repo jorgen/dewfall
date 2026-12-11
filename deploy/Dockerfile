@@ -29,7 +29,8 @@ COPY src/ ./src/
 COPY bindings/cpp/ ./bindings/cpp/
 COPY examples/renderer/shaders/ ./examples/renderer/shaders/
 COPY examples/renderer/include/ ./examples/renderer/include/
-COPY examples/renderer/renderer_wasm.cpp examples/renderer/gl_renderer.cpp examples/renderer/gl_renderer.h ./examples/renderer/
+COPY examples/renderer/renderer_wasm.cpp examples/renderer/gl_renderer.cpp examples/renderer/gl_renderer.h \
+     examples/renderer/plane_fit.h examples/renderer/view_camera.h ./examples/renderer/
 
 # Configure the dewfall project under Emscripten and build only the WebGL2 renderer module. (The build-preset
 # 'emscripten' defaults to dew_data_wasm, so the target is named explicitly.) Fetches the pinned CmDep

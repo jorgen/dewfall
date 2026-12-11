@@ -1,5 +1,13 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from 'react';
-import { loadDewRender, type Aabb, type Connection, type MemoryStats, type Renderer } from './dewRender';
+import {
+  loadDewRender,
+  type Aabb,
+  type Connection,
+  type FrameTimings,
+  type MemoryStats,
+  type OrbitPlane,
+  type Renderer,
+} from './dewRender';
 import { installDecodeWorkerPool } from './decodeWorkerPool';
 import { detectDeviceProfile } from './deviceProfile';
 
@@ -37,8 +45,18 @@ export const CANVAS_ID = 'dew-canvas';
 
 export type RendererStatus = 'idle' | 'connecting' | 'ready' | 'error';
 
-/** Live view controls, mirroring the desktop app's Input panel. */
+/** The up axes, in the order Renderer.setUpAxis counts them. */
+export const UP_AXES = ['+X', '-X', '+Y', '-Y', '+Z', '-Z'];
+
+/** Live view controls, the same ones the desktop app has. */
 export interface ViewControls {
+  /** Orbit a point, or else FPS. */
+  orbiting: boolean;
+  /** Index into UP_AXES. */
+  upAxis: number;
+  /** Show the plane the camera orbits in, and the controls that turn it. */
+  showPlane: boolean;
+  renderPoints: boolean;
   /** Point splat world size. */
   pointSize: number;
   /** Level-of-detail scale base (higher keeps coarser LOD). */
@@ -47,6 +65,10 @@ export interface ViewControls {
   pixelErrorThreshold: number;
   /** Runtime per-node LOD: on-screen spacing (px) between drawn points → uniform density. Higher = sparser. */
   renderDensityPx: number;
+  /** Draw no more than about one point per minPointSpacing: for scans that overlap. */
+  limitSpacing: boolean;
+  /** In the dataset's units. */
+  minPointSpacing: number;
   /** GPU memory budget in MB. */
   gpuMemoryBudgetMb: number;
   /** Total CPU-memory budget in MB (read cache + decode backlog + virtual residents; the wasm-heap bound). */
@@ -59,42 +81,81 @@ export interface ViewControls {
   enableVirtualSubtrees: boolean;
   /** Per-node bounding-box overlay. */
   showBoundingBoxes: boolean;
+  /** Log level-of-detail transitions to the console. */
+  debugTransitions: boolean;
 }
 
 // Defaults match the C++ gl_renderer fields (point_world_size 0.05, lod_scale_base 1.1); the streaming
 // and memory values come from the device profile (mobile gets small budgets, desktop the historical ones).
 export const DEFAULT_CONTROLS: ViewControls = {
+  orbiting: true,
+  upAxis: 4,
+  showPlane: false,
+  renderPoints: true,
   pointSize: 0.05,
   lodScaleBase: 1.1,
   pixelErrorThreshold: 0.65,
   renderDensityPx: 0.8,
+  limitSpacing: false,
+  minPointSpacing: 0.01,
   gpuMemoryBudgetMb: DEVICE_PROFILE.gpuBudgetMb,
   memoryBudgetMb: DEVICE_PROFILE.memoryBudgetMb,
   uploadBudgetMb: 6,
   maxInFlightIo: DEVICE_PROFILE.maxInFlightIo,
   enableVirtualSubtrees: true,
   showBoundingBoxes: false,
+  debugTransitions: false,
 };
 
-function applyControls(r: Renderer, c: ViewControls) {
-  r.setPointSize(c.pointSize);
-  r.setLodScaleBase(c.lodScaleBase);
-  r.setPixelErrorThreshold(c.pixelErrorThreshold);
-  r.setRenderDensityPx(c.renderDensityPx);
-  r.setGpuMemoryBudgetMb(c.gpuMemoryBudgetMb);
-  r.setMemoryBudgetMb(c.memoryBudgetMb);
-  r.setUploadBudgetPerFrameMb(c.uploadBudgetMb);
-  r.setMaxInFlightIo(c.maxInFlightIo);
-  r.setEnableVirtualSubtrees(c.enableVirtualSubtrees);
-  r.setShowBoundingBoxes(c.showBoundingBoxes);
+const applySpacing = (r: Renderer, c: ViewControls) => r.setMinPointSpacing(c.limitSpacing ? c.minPointSpacing : 0);
+
+const APPLY: { [K in keyof ViewControls]: (r: Renderer, c: ViewControls) => void } = {
+  upAxis: (r, c) => r.setUpAxis(c.upAxis),
+  orbiting: (r, c) => r.setOrbiting(c.orbiting),
+  showPlane: (r, c) => r.setShowPlane(c.showPlane),
+  renderPoints: (r, c) => r.setRenderPoints(c.renderPoints),
+  pointSize: (r, c) => r.setPointSize(c.pointSize),
+  lodScaleBase: (r, c) => r.setLodScaleBase(c.lodScaleBase),
+  pixelErrorThreshold: (r, c) => r.setPixelErrorThreshold(c.pixelErrorThreshold),
+  renderDensityPx: (r, c) => r.setRenderDensityPx(c.renderDensityPx),
+  limitSpacing: applySpacing,
+  minPointSpacing: applySpacing,
+  gpuMemoryBudgetMb: (r, c) => r.setGpuMemoryBudgetMb(c.gpuMemoryBudgetMb),
+  memoryBudgetMb: (r, c) => r.setMemoryBudgetMb(c.memoryBudgetMb),
+  uploadBudgetMb: (r, c) => r.setUploadBudgetPerFrameMb(c.uploadBudgetMb),
+  maxInFlightIo: (r, c) => r.setMaxInFlightIo(c.maxInFlightIo),
+  enableVirtualSubtrees: (r, c) => r.setEnableVirtualSubtrees(c.enableVirtualSubtrees),
+  showBoundingBoxes: (r, c) => r.setShowBoundingBoxes(c.showBoundingBoxes),
+  debugTransitions: (r, c) => r.setDebugTransitions(c.debugTransitions),
+};
+
+export function diagonal({ min, max }: Aabb): number {
+  return Math.hypot(max[0] - min[0], max[1] - min[1], max[2] - min[2]);
 }
 
-/** Live virtual-subnode telemetry (polled per frame for the diagnostics panel). */
+/** Live virtual-subnode telemetry. */
 export interface VirtualStats {
   promoted: number;
   gpuBytes: number;
   residentCpuBytes: number;
   nodesDrawn: number;
+}
+
+/** What the panel polls a few times a second. */
+export interface Diagnostics {
+  virtual: VirtualStats;
+  memory: MemoryStats;
+  orbitPlane: OrbitPlane;
+  timings: FrameTimings;
+  pointSpacing: number;
+}
+
+/** A rectangle over the canvas, in CSS pixels from its top left. */
+export interface PickedRect {
+  left: number;
+  top: number;
+  width: number;
+  height: number;
 }
 
 export interface RendererState {
@@ -107,13 +168,42 @@ export interface RendererState {
   aabb: Aabb | null;
   controls: ViewControls;
   setControl: <K extends keyof ViewControls>(key: K, value: ViewControls[K]) => void;
-  getVirtualStats: () => VirtualStats | null;
-  getMemoryStats: () => MemoryStats | null;
+  getDiagnostics: () => Diagnostics | null;
   resetView: () => void;
+  levelPlane: () => void;
+  flipPlane: () => void;
+  /** The next drag over the canvas picks an area rather than turning the camera. */
+  picking: boolean;
+  setPicking: (picking: boolean) => void;
+  /** The area being dragged out. */
+  pickedRect: PickedRect | null;
 }
 
 // Wheel deltas differ by device/mode; normalize a notch to roughly this zoom step.
 const WHEEL_ZOOM_SCALE = 0.0015;
+
+const SMALLEST_PICK = 4;
+
+const WALK_KEYS: Record<string, [right: number, up: number, back: number]> = {
+  w: [0, 0, -1],
+  arrowup: [0, 0, -1],
+  s: [0, 0, 1],
+  arrowdown: [0, 0, 1],
+  a: [-1, 0, 0],
+  arrowleft: [-1, 0, 0],
+  d: [1, 0, 0],
+  arrowright: [1, 0, 0],
+  q: [0, -1, 0],
+  e: [0, 1, 0],
+};
+
+function usesKey(target: EventTarget | null, key: string): boolean {
+  if (target instanceof HTMLInputElement) {
+    if (target.type === 'range') return key.startsWith('arrow');
+    return target.type !== 'checkbox';
+  }
+  return target instanceof HTMLTextAreaElement || target instanceof HTMLSelectElement;
+}
 
 /**
  * Choose the default color attribute by precedence: 'rgb', then 'intensity', then the first usable
@@ -151,6 +241,14 @@ export function usePointCloudRenderer(
   // Latest controls for the connect effect to apply without re-running on every tweak.
   const controlsRef = useRef(controls);
   controlsRef.current = controls;
+  const [picking, setPickingState] = useState(false);
+  const pickingRef = useRef(false);
+  const [pickedRect, setPickedRect] = useState<PickedRect | null>(null);
+  const setPicking = useCallback((on: boolean) => {
+    pickingRef.current = on;
+    setPickingState(on);
+    if (!on) setPickedRect(null);
+  }, []);
 
   useEffect(() => {
     if (!connection) {
@@ -196,9 +294,11 @@ export function usePointCloudRenderer(
         // throws nothing below has been wired yet and the catch only has to dispose.
         const names = r.getAttributeNames();
         const bounds = r.getAabb();
+        controlsRef.current = { ...controlsRef.current, minPointSpacing: diagonal(bounds) / 2000 };
+        setControlsState(controlsRef.current);
         // Apply the current view controls to the fresh renderer so the UI and renderer agree from the
         // first frame (and a reconnect preserves the user's settings).
-        applyControls(r, controlsRef.current);
+        for (const apply of Object.values(APPLY)) apply(r, controlsRef.current);
 
         // --- dirty-driven render loop: coalesce redraw requests into a single rAF ---
         let raf = 0;
@@ -275,7 +375,34 @@ export function usePointCloudRenderer(
           lastY = y;
         };
 
+        let pick: { id: number; x: number; y: number } | null = null;
+        const pickTo = (e: PointerEvent, from: { x: number; y: number }): PickedRect => {
+          const { w, h } = cssSize();
+          const box = canvas.getBoundingClientRect();
+          const x = Math.min(Math.max(e.clientX - box.left, 0), w);
+          const y = Math.min(Math.max(e.clientY - box.top, 0), h);
+          return { left: Math.min(x, from.x), top: Math.min(y, from.y), width: Math.abs(x - from.x), height: Math.abs(y - from.y) };
+        };
+        const endPick = (e: PointerEvent, from: { x: number; y: number }) => {
+          const rect = pickTo(e, from);
+          setPickedRect(null);
+          if (!pickingRef.current || e.type === 'pointercancel') return;
+          if (rect.width < SMALLEST_PICK || rect.height < SMALLEST_PICK) return;
+          const { w, h } = cssSize();
+          setPicking(false);
+          r.orbitArea(rect.left / w, rect.top / h, (rect.left + rect.width) / w, (rect.top + rect.height) / h);
+        };
+
         const onPointerDown = (e: PointerEvent) => {
+          if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+          if (pick) return;
+          if (pickingRef.current && e.button === 0) {
+            e.preventDefault();
+            const box = canvas.getBoundingClientRect();
+            pick = { id: e.pointerId, x: e.clientX - box.left, y: e.clientY - box.top };
+            canvas.setPointerCapture(e.pointerId);
+            return;
+          }
           if (e.pointerType === 'touch') {
             e.preventDefault();
             canvas.setPointerCapture(e.pointerId);
@@ -301,6 +428,10 @@ export function usePointCloudRenderer(
           canvas.setPointerCapture(e.pointerId);
         };
         const onPointerMove = (e: PointerEvent) => {
+          if (pick) {
+            if (e.pointerId === pick.id && pickingRef.current) setPickedRect(pickTo(e, pick));
+            return;
+          }
           const { w, h } = cssSize();
           if (e.pointerType === 'touch') {
             if (!touches.has(e.pointerId)) return;
@@ -332,7 +463,8 @@ export function usePointCloudRenderer(
           lastX = e.clientX;
           lastY = e.clientY;
           if (activeButton === 0) {
-            r.cameraRotate(dx, dy);
+            if (e.ctrlKey) r.cameraRoll((dx + dy) / 2);
+            else r.cameraRotate(dx, dy);
           } else if (activeButton === 2) {
             if (e.ctrlKey) r.cameraPanGround(dx, dy); // ctrl+right-drag = pan in the ground plane
             else if (e.shiftKey) r.cameraDolly(dy);
@@ -346,6 +478,13 @@ export function usePointCloudRenderer(
             canvas.releasePointerCapture(e.pointerId);
           } catch {
             // pointer may already be released
+          }
+          if (pick) {
+            if (e.pointerId !== pick.id) return;
+            const from = pick;
+            pick = null;
+            endPick(e, from);
+            return;
           }
           if (e.pointerType === 'touch') {
             touches.delete(e.pointerId);
@@ -376,6 +515,18 @@ export function usePointCloudRenderer(
           r.cameraZoom(e.deltaY * unit * WHEEL_ZOOM_SCALE);
         };
         const onContextMenu = (e: Event) => e.preventDefault();
+        const onKeyDown = (e: KeyboardEvent) => {
+          const key = e.key.toLowerCase();
+          if (e.ctrlKey || e.metaKey || e.altKey || usesKey(e.target, key)) return;
+          if (key === 'escape' && pickingRef.current) {
+            setPicking(false);
+            return;
+          }
+          const step = WALK_KEYS[key];
+          if (!step || controlsRef.current.orbiting) return;
+          e.preventDefault();
+          r.cameraWalk(...step);
+        };
 
         canvas.addEventListener('pointerdown', onPointerDown);
         canvas.addEventListener('pointermove', onPointerMove);
@@ -383,6 +534,7 @@ export function usePointCloudRenderer(
         canvas.addEventListener('pointercancel', endPointer);
         canvas.addEventListener('wheel', onWheel, { passive: false });
         canvas.addEventListener('contextmenu', onContextMenu);
+        window.addEventListener('keydown', onKeyDown);
         cleanups.push(() => {
           canvas.removeEventListener('pointerdown', onPointerDown);
           canvas.removeEventListener('pointermove', onPointerMove);
@@ -390,6 +542,7 @@ export function usePointCloudRenderer(
           canvas.removeEventListener('pointercancel', endPointer);
           canvas.removeEventListener('wheel', onWheel);
           canvas.removeEventListener('contextmenu', onContextMenu);
+          window.removeEventListener('keydown', onKeyDown);
         });
 
         // --- publish initial UI state + first draw ---
@@ -425,8 +578,9 @@ export function usePointCloudRenderer(
       setAttributes([]);
       setActiveAttributeState(null);
       setAabb(null);
+      setPicking(false);
     };
-  }, [connection, canvasRef]);
+  }, [connection, canvasRef, setPicking]);
 
   const setActiveAttribute = useCallback((name: string) => {
     const r = rendererRef.current;
@@ -436,64 +590,36 @@ export function usePointCloudRenderer(
   }, []);
 
   // Update one control: reflect it in React state and push it to the renderer (which marks dirty).
-  const setControl = useCallback(<K extends keyof ViewControls>(key: K, value: ViewControls[K]) => {
-    setControlsState((prev) => ({ ...prev, [key]: value }));
-    const r = rendererRef.current;
-    if (!r) return;
-    switch (key) {
-      case 'pointSize':
-        r.setPointSize(value as number);
-        break;
-      case 'lodScaleBase':
-        r.setLodScaleBase(value as number);
-        break;
-      case 'pixelErrorThreshold':
-        r.setPixelErrorThreshold(value as number);
-        break;
-      case 'renderDensityPx':
-        r.setRenderDensityPx(value as number);
-        break;
-      case 'gpuMemoryBudgetMb':
-        r.setGpuMemoryBudgetMb(value as number);
-        break;
-      case 'memoryBudgetMb':
-        r.setMemoryBudgetMb(value as number);
-        break;
-      case 'uploadBudgetMb':
-        r.setUploadBudgetPerFrameMb(value as number);
-        break;
-      case 'maxInFlightIo':
-        r.setMaxInFlightIo(value as number);
-        break;
-      case 'enableVirtualSubtrees':
-        r.setEnableVirtualSubtrees(value as boolean);
-        break;
-      case 'showBoundingBoxes':
-        r.setShowBoundingBoxes(value as boolean);
-        break;
-    }
-  }, []);
+  const setControl = useCallback(
+    <K extends keyof ViewControls>(key: K, value: ViewControls[K]) => {
+      controlsRef.current = { ...controlsRef.current, [key]: value };
+      setControlsState(controlsRef.current);
+      if (key === 'orbiting' || key === 'showPlane') setPicking(false);
+      if (rendererRef.current) APPLY[key](rendererRef.current, controlsRef.current);
+    },
+    [setPicking],
+  );
 
-  // Poll virtual-subnode telemetry for the diagnostics panel.
-  const getVirtualStats = useCallback((): VirtualStats | null => {
+  const getDiagnostics = useCallback((): Diagnostics | null => {
     const r = rendererRef.current;
     if (!r) return null;
     return {
-      promoted: r.getVirtualPromoted(),
-      gpuBytes: r.getVirtualGpuBytes(),
-      residentCpuBytes: r.getResidentCpuBytes(),
-      nodesDrawn: r.getVirtualNodesDrawn(),
+      virtual: {
+        promoted: r.getVirtualPromoted(),
+        gpuBytes: r.getVirtualGpuBytes(),
+        residentCpuBytes: r.getResidentCpuBytes(),
+        nodesDrawn: r.getVirtualNodesDrawn(),
+      },
+      memory: r.getMemoryStats(),
+      orbitPlane: r.getOrbitPlane(),
+      timings: r.getFrameTimings(),
+      pointSpacing: r.getMinPointSpacing(),
     };
   }, []);
 
-  // Poll wasm-heap / memory-budget telemetry for the diagnostics panel.
-  const getMemoryStats = useCallback((): MemoryStats | null => {
-    const r = rendererRef.current;
-    if (!r) return null;
-    return r.getMemoryStats();
-  }, []);
-
   const resetView = useCallback(() => rendererRef.current?.resetView(), []);
+  const levelPlane = useCallback(() => rendererRef.current?.levelPlane(), []);
+  const flipPlane = useCallback(() => rendererRef.current?.flipPlane(), []);
 
   return {
     status,
@@ -505,8 +631,12 @@ export function usePointCloudRenderer(
     aabb,
     controls,
     setControl,
-    getVirtualStats,
-    getMemoryStats,
+    getDiagnostics,
     resetView,
+    levelPlane,
+    flipPlane,
+    picking,
+    setPicking,
+    pickedRect,
   };
 }

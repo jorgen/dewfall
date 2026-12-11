@@ -8,6 +8,7 @@ add_executable(renderer_example
         plane_fit.h
         ply_import.h
         slider.h
+        view_camera.h
         glad.c
 )
 
@@ -35,6 +36,8 @@ cmrc_add_resource_library(renderer_example_shaders ALIAS renderer_example::shade
         shaders/node_bbox.frag
         shaders/plane.vert
         shaders/plane.frag
+        shaders/depth_read.vert
+        shaders/depth_read.frag
 )
 cmrc_add_resource_library(renderer_example_textures ALIAS renderer_example::textures NAMESPACE textures
         textures/back.jpg

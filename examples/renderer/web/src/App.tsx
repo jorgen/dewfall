@@ -86,18 +86,7 @@ export function App() {
         />
 
         {renderer.status === 'ready' && (
-          <Controls
-            attributes={renderer.attributes}
-            activeAttribute={renderer.activeAttribute}
-            setActiveAttribute={renderer.setActiveAttribute}
-            controls={renderer.controls}
-            setControl={renderer.setControl}
-            getVirtualStats={renderer.getVirtualStats}
-            getMemoryStats={renderer.getMemoryStats}
-            resetView={renderer.resetView}
-            pointsRendered={renderer.pointsRendered}
-            aabb={renderer.aabb}
-          />
+          <Controls renderer={renderer} />
         )}
 
         <footer className="sidebar__footer">
@@ -111,7 +100,13 @@ export function App() {
             ☰
           </button>
         )}
-        <Viewer canvasRef={canvasRef} status={renderer.status} error={renderer.error} />
+        <Viewer
+          canvasRef={canvasRef}
+          status={renderer.status}
+          error={renderer.error}
+          picking={renderer.picking}
+          pickedRect={renderer.pickedRect}
+        />
       </main>
 
       {/* Mobile only (CSS-gated): tap the backdrop to dismiss the drawer. */}

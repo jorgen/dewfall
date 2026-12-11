@@ -1,7 +1,12 @@
 #include "gl_renderer.h"
 
+#include <algorithm>
+#include <bit>
 #include <cmath>
+#include <cstdint>
+#include <limits>
 #include <string>
+#include <utility>
 #include <fmt/printf.h>
 
 #define CMRC_NO_EXCEPTIONS 1
@@ -772,6 +777,81 @@ void gl_plane_handler::draw(const float (&to_clip)[16])
   glBindVertexArray(0);
 }
 
+gl_depth_reader::~gl_depth_reader()
+{
+  if (program)
+    glDeleteProgram(program);
+  if (vao)
+    glDeleteVertexArrays(1, &vao);
+}
+
+void gl_depth_reader::initialize()
+{
+  is_initialized = true;
+  auto shaderfs = cmrc::shaders::get_filesystem();
+  auto vertex_shader = shaderfs.open("shaders/depth_read.vert");
+  auto fragment_shader = shaderfs.open("shaders/depth_read.frag");
+  program = create_program(vertex_shader.begin(), vertex_shader.end() - vertex_shader.begin(), fragment_shader.begin(), fragment_shader.end() - fragment_shader.begin());
+  uniform_depths = glGetUniformLocation(program, "depths");
+  uniform_corner = glGetUniformLocation(program, "corner");
+  glGenVertexArrays(1, &vao);
+}
+
+void gl_depth_reader::begin(int viewport_width, int viewport_height)
+{
+  if (!is_initialized)
+    initialize();
+  glGetIntegerv(GL_FRAMEBUFFER_BINDING, &shown_framebuffer);
+  glGenFramebuffers(2, framebuffers);
+  glGenTextures(2, textures);
+  glBindTexture(GL_TEXTURE_2D, textures[0]);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT24, viewport_width, viewport_height, 0, GL_DEPTH_COMPONENT, GL_UNSIGNED_INT, nullptr);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+  glBindTexture(GL_TEXTURE_2D, 0);
+  glBindFramebuffer(GL_FRAMEBUFFER, framebuffers[0]);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, textures[0], 0);
+  const GLenum no_color = GL_NONE;
+  glDrawBuffers(1, &no_color);
+}
+
+std::vector<float> gl_depth_reader::end(int x, int y, int width, int height)
+{
+  glActiveTexture(GL_TEXTURE0);
+  glBindTexture(GL_TEXTURE_2D, textures[1]);
+  glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+  glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+  glBindFramebuffer(GL_FRAMEBUFFER, framebuffers[1]);
+  glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, textures[1], 0);
+  glViewport(0, 0, width, height);
+  glDisable(GL_DEPTH_TEST);
+  glDisable(GL_BLEND);
+  glDisable(GL_DITHER);
+  glBindTexture(GL_TEXTURE_2D, textures[0]);
+  glUseProgram(program);
+  glUniform1i(uniform_depths, 0);
+  glUniform2i(uniform_corner, x, y);
+  glBindVertexArray(vao);
+  glDrawArrays(GL_TRIANGLES, 0, 3);
+  glBindVertexArray(0);
+  glBindTexture(GL_TEXTURE_2D, 0);
+
+  std::vector<unsigned char> bytes(size_t(width) * size_t(height) * 4);
+  glPixelStorei(GL_PACK_ALIGNMENT, 4);
+  glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, bytes.data());
+  std::vector<float> depths(size_t(width) * size_t(height));
+  for (size_t i = 0; i < depths.size(); i++)
+    depths[i] = std::bit_cast<float>(uint32_t(bytes[i * 4]) | uint32_t(bytes[i * 4 + 1]) << 8 | uint32_t(bytes[i * 4 + 2]) << 16 | uint32_t(bytes[i * 4 + 3]) << 24);
+
+  glEnable(GL_DITHER);
+  glEnable(GL_DEPTH_TEST);
+  glBindFramebuffer(GL_FRAMEBUFFER, GLuint(shown_framebuffer));
+  glDeleteFramebuffers(2, framebuffers);
+  glDeleteTextures(2, textures);
+  return depths;
+}
+
 gl_axis_gizmo_handler::gl_axis_gizmo_handler()
   : is_initialized(false)
 {
@@ -1250,6 +1330,27 @@ void gl_renderer::draw_plane(const double (&center)[3], const double (&up)[3], d
   float columns[16];
   memcpy(columns, glm::value_ptr(to_clip), sizeof(columns));
   plane_handler.draw(columns);
+}
+
+std::vector<double> gl_renderer::point_depths(int x, int y, int width, int height, int viewport_width, int viewport_height, float point_size)
+{
+  const float shown_size = std::exchange(point_world_size, point_size);
+  const float shown_base = std::exchange(lod_scale_base, 1.0f);
+  points_only = true;
+  depth_reader.begin(viewport_width, viewport_height);
+  draw(clear::depth, viewport_width, viewport_height);
+  const std::vector<float> stored = depth_reader.end(x, y, width, height);
+  points_only = false;
+  point_world_size = shown_size;
+  lod_scale_base = shown_base;
+
+  double projection[16];
+  dew_camera_get_perspective_matrix(camera, projection);
+  std::vector<double> depths(stored.size());
+  std::transform(stored.begin(), stored.end(), depths.begin(), [&projection](float depth) {
+    return depth < 1.0f ? projection[14] / (2.0 * double(depth) - 1.0 + projection[10]) : std::numeric_limits<double>::infinity();
+  });
+  return depths;
 }
 
 void gl_renderer::static_dirty_callback(struct dew_renderer_t *renderer, void *renderer_user_ptr)

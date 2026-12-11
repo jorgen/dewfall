@@ -38,6 +38,42 @@ export interface MemoryStats {
   brakeLevel: number;
 }
 
+/** The plane the camera orbits in, and how the last picked area went. */
+export interface OrbitPlane {
+  /** Degrees off level. */
+  tilt: number;
+  /** Why the last area gave no plane; empty when it did. */
+  error: string;
+  /** How many points the plane was fitted to; 0 when it was not fitted. */
+  points: number;
+  /** How far those points are from the plane (RMS), in the dataset's units. */
+  spread: number;
+}
+
+/** What the last frame spent its time on (ms), and the node counts behind it. */
+export interface FrameTimings {
+  /** Frames drawn in the last whole second; 0 while nothing changes. */
+  framesPerSecond: number;
+  total: number;
+  treeWalk: number;
+  reconciliation: number;
+  upload: number;
+  refine: number;
+  frontier: number;
+  draw: number;
+  eviction: number;
+  walkerNodes: number;
+  walkerPoints: number;
+  treesPending: number;
+  registryNodes: number;
+  activeSet: number;
+  nodesDrawn: number;
+  ioInFlight: number;
+  transitioning: number;
+  evicted: number;
+  reconcileDestroyed: number;
+}
+
 export interface Renderer {
   /** Pump the streaming loops and draw once, at the given drawing-buffer pixel size. */
   frame(width: number, height: number): void;
@@ -49,8 +85,31 @@ export interface Renderer {
   cameraPanGround(ndx: number, ndy: number): void;
   cameraDolly(nd: number): void;
   cameraZoom(nz: number): void;
-  /** Restore the initial fitted view. */
+  /** Fit the dataset in the view again, along the up axis in use. */
   resetView(): void;
+  /** Move the FPS camera by whole steps along its own axes. Does nothing while orbiting. */
+  cameraWalk(right: number, up: number, back: number): void;
+  /** Orbit a point, or look around from where the camera stands (FPS). */
+  setOrbiting(orbiting: boolean): void;
+  /** Which way is up: an index into +X, -X, +Y, -Y, +Z, -Z. Fits the view again. */
+  setUpAxis(axis: number): void;
+  /** Show the plane the camera orbits in. */
+  setShowPlane(show: boolean): void;
+  /** Orbit in the average plane of the points seen in an area, in fractions of the canvas from its top left. */
+  orbitArea(left: number, top: number, right: number, bottom: number): void;
+  /** Orbit in the level plane again, around the same center. */
+  levelPlane(): void;
+  /** Orbit on the other side of the plane. */
+  flipPlane(): void;
+  getOrbitPlane(): OrbitPlane;
+  setRenderPoints(show: boolean): void;
+  /** Draw about one point per this far at most, in the dataset's units; 0 is no limit. */
+  setMinPointSpacing(spacing: number): void;
+  /** The spacing in effect: what was asked for, rounded to the dataset's resolution. */
+  getMinPointSpacing(): number;
+  /** Log level-of-detail transitions to the console. */
+  setDebugTransitions(on: boolean): void;
+  getFrameTimings(): FrameTimings;
   setAttribute(name: string): void;
   getAttributeNames(): string[];
   getAabb(): Aabb;

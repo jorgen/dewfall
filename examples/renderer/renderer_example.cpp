@@ -25,9 +25,9 @@
 #include "include/glad/glad.h"
 
 #include "gl_renderer.h"
-#include "plane_fit.h"
 #include "ply_import.h"
 #include "slider.h"
+#include "view_camera.h"
 
 #include <vio/event_loop.h>
 #include <vio/operation/sleep.h>
@@ -49,8 +49,6 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <iterator>
-#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -84,27 +82,12 @@ struct public_dataset_t
   const char *url;
 };
 constexpr std::array<public_dataset_t, 3> k_public_datasets{{
-  {"Sw. Anny", "s3://limilind-public/points/g_sw_anny"},
-  {"Kosciol Libusza", "s3://limilind-public/points/kosciol_libusza"},
-  {"Palac Moszna", "s3://limilind-public/points/palac_moszna"},
+  {"Św. Anny", "s3://limilind-public/points/g_sw_anny"},
+  {"Kościół Libusza", "s3://limilind-public/points/kosciol_libusza"},
+  {"Pałac Moszna", "s3://limilind-public/points/palac_moszna"},
 }};
 constexpr const char *k_default_url = k_public_datasets[0].url;
 constexpr const char *k_default_connection = "anonymous=true;region=eu-north-1";
-
-double halfway(const dew_aabb_t &aabb, int dimension)
-{
-  double aabb_width = aabb.max[dimension] - aabb.min[dimension];
-  return aabb.min[dimension] + (aabb_width / 2);
-}
-std::array<double, 3> get_aabb_center(const dew_aabb_t &aabb)
-{
-  return {halfway(aabb, 0), halfway(aabb, 1), halfway(aabb, 2)};
-}
-double diagonal(const dew_aabb_t &aabb)
-{
-  const double dx = aabb.max[0] - aabb.min[0], dy = aabb.max[1] - aabb.min[1], dz = aabb.max[2] - aabb.min[2];
-  return std::sqrt(dx * dx + dy * dy + dz * dz);
-}
 
 // Default colored attribute, matching the WebGL renderer's precedence (web/src/usePointCloudRenderer.ts):
 // 'rgb', then 'intensity', then the first attribute that isn't the coordinates ('xyz'), else the first
@@ -196,40 +179,18 @@ struct settings_t
   // 512 MB (was 64): a bigger resident budget cuts the eviction/re-upload churn that a low budget forces on
   // every camera move -- the main lever, together with non-blocking eviction, against interaction stutter.
   int gpu_memory_budget_mb = 512;
+  int memory_budget_mb = 1024;
+  int upload_budget_mb = 6;
   // Streaming is network-latency-bound (each blob is a separate GET), so more concurrent reads hide latency.
   int max_in_flight_io = 128;
+  bool virtual_subnodes = true;
   bool show_bounding_boxes = false;
   bool debug_transitions = false;
   float point_world_size = 0.05f;
   float lod_scale_base = 1.1f;
-  int up_axis = 4;
+  int up_axis = k_default_up_axis;
   friend bool operator==(const settings_t &, const settings_t &) = default;
 };
-
-const std::vector<std::string> k_up_axes = {"+X", "-X", "+Y", "-Y", "+Z", "-Z"};
-
-std::array<double, 3> up_of(int axis)
-{
-  std::array<double, 3> up{};
-  up[size_t(axis / 2)] = axis % 2 == 0 ? 1.0 : -1.0;
-  return up;
-}
-
-double along(const std::array<double, 3> &axis, const double point[3])
-{
-  return axis[0] * point[0] + axis[1] * point[1] + axis[2] * point[2];
-}
-
-double lowest_along(const std::array<double, 3> &axis, const double min[3], const double max[3])
-{
-  double lowest = std::numeric_limits<double>::max();
-  for (int corner = 0; corner < 8; ++corner)
-  {
-    const double point[3] = {corner & 1 ? max[0] : min[0], corner & 2 ? max[1] : min[1], corner & 4 ? max[2] : min[2]};
-    lowest = std::min(lowest, along(axis, point));
-  }
-  return lowest;
-}
 
 // What the scene reports back, as of its last frame.
 struct stats_t
@@ -241,14 +202,11 @@ struct stats_t
   int registry_nodes = 0, active_set = 0, nodes_drawn = 0, transitioning = 0, evicted = 0, reconcile_destroyed = 0;
   int walker_nodes = 0, walker_trees_pending = 0, io_in_flight = 0;
   uint64_t walker_total_points = 0;
+  uint64_t backlog_bytes = 0, read_cache_bytes = 0, resident_bytes = 0;
+  uint32_t promoted_leaves = 0, virtual_nodes_drawn = 0;
+  uint64_t virtual_gpu_bytes = 0;
   // Pictures of the scene drawn in the last whole second.
   int frames_per_second = 0;
-};
-
-// A part of the scene's box, in fractions of it from its top left.
-struct area_t
-{
-  double left = 0, top = 0, right = 0, bottom = 0;
 };
 
 struct held_buttons_t
@@ -269,6 +227,7 @@ public:
     : _context(&context)
     , _renderer(std::move(renderer))
     , _camera(std::move(camera))
+    , _view(_camera.handle())
   {
     _gl.emplace(_renderer.handle(), _camera.handle());
   }
@@ -298,11 +257,6 @@ public:
   [[nodiscard]] const std::vector<std::string> &attributes() const
   {
     return _attribute_names;
-  }
-  // How large the dataset is, corner to corner.
-  [[nodiscard]] double across() const
-  {
-    return diagonal(_aabb);
   }
   [[nodiscard]] const stats_t &stats() const
   {
@@ -345,42 +299,9 @@ public:
   {
     _orbit_area = area;
   }
-  // Orbit in the level plane again, around the same center.
-  void orbit_level()
+  [[nodiscard]] view_camera_t &view()
   {
-    if (!_arcball)
-      return;
-    double center[3];
-    dew_arcball_get_center(_arcball.handle(), center);
-    dew_arcball_set_plane(_arcball.handle(), center, _up.data());
-    _fitted.reset();
-    _orbit_error.clear();
-  }
-  // Orbit on the other side of the plane, looking at it from there.
-  void flip_plane()
-  {
-    if (!_arcball)
-      return;
-    dew_arcball_flip_plane(_arcball.handle());
-  }
-  // How many degrees the plane the camera orbits in is off level.
-  [[nodiscard]] double orbit_tilt() const
-  {
-    double up[3] = {_up[0], _up[1], _up[2]};
-    if (_arcball)
-      dew_arcball_get_up_axis(_arcball.handle(), up);
-    const double length = std::sqrt(up[0] * up[0] + up[1] * up[1] + up[2] * up[2]);
-    return std::acos(std::clamp(std::abs(along(_up, up)) / length, 0.0, 1.0)) * 180.0 / 3.14159265358979323846;
-  }
-  // The plane of the area that was picked last, if the camera orbits in it.
-  [[nodiscard]] const std::optional<fitted_plane_t> &fitted() const
-  {
-    return _fitted;
-  }
-  // Why the last area gave no plane; empty when it did.
-  [[nodiscard]] const std::string &orbit_error() const
-  {
-    return _orbit_error;
+    return _view;
   }
 
   // Open a dataset, in place of the one shown if there is one. Opening blocks until the dataset's
@@ -466,44 +387,34 @@ public:
     }
 
     apply_settings();
-    if (_orbit_area)
-      orbit_points_in(*std::exchange(_orbit_area, std::nullopt));
+    if (const auto area = std::exchange(_orbit_area, std::nullopt); area && _applied.render_points)
+      _view.orbit_points_in(*area, *_gl);
 
-    if (_arcball)
+    if (auto center = _view.orbit_center())
     {
-      double gizmo_center[3];
-      dew_arcball_get_center(_arcball.handle(), gizmo_center);
       if (_axis_gizmo)
-        dew_axis_gizmo_data_source_set_center(_axis_gizmo.handle(), gizmo_center);
+        dew_axis_gizmo_data_source_set_center(_axis_gizmo.handle(), center->data());
       if (_origin_anchor)
-        dew_origin_anchor_data_source_set_center(_origin_anchor.handle(), gizmo_center);
+        dew_origin_anchor_data_source_set_center(_origin_anchor.handle(), center->data());
     }
 
     _gl->inset_left = covered_left;
     _gl->draw(clear(int(clear::color) | int(clear::depth)), _size.width, _size.height);
-    if (_arcball && wanted.show_plane)
-    {
-      double center[3], up[3], eye[3];
-      dew_arcball_get_center(_arcball.handle(), center);
-      dew_arcball_get_up_axis(_arcball.handle(), up);
-      dew_camera_get_eye(_camera.handle(), eye);
-      // As large on the screen at any distance.
-      _gl->draw_plane(center, up, std::hypot(eye[0] - center[0], eye[1] - center[1], eye[2] - center[2]) * 0.35);
-    }
+    if (_applied.show_plane)
+      _view.draw_plane(*_gl);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
     {
       double tight_min[3], tight_max[3];
       dew_converter_data_source_get_tight_aabb(_points.handle(), tight_min, tight_max);
-      if (const double lowest = lowest_along(_up, tight_min, tight_max); lowest < _ground_z)
-      {
-        _ground_z = lowest;
-        dew_environment_data_source_set_ground_z(_environment.handle(), _ground_z);
-      }
+      if (_view.lower_ground(tight_min, tight_max) && _environment)
+        dew_environment_data_source_set_ground_z(_environment.handle(), _view.ground());
     }
 
     _stats.point_spacing = dew_converter_data_source_get_min_point_spacing(_points.handle());
-    _stats.points_rendered = dew_converter_data_source_get_points_rendered(_points.handle());
+    _stats.points_rendered = _applied.render_points ? dew_converter_data_source_get_points_rendered(_points.handle()) : 0;
+    dew_converter_data_source_get_memory_stats(_points.handle(), nullptr, nullptr, nullptr, &_stats.backlog_bytes, &_stats.read_cache_bytes, nullptr, nullptr);
+    dew_converter_data_source_get_virtual_stats(_points.handle(), &_stats.promoted_leaves, &_stats.virtual_gpu_bytes, &_stats.resident_bytes, &_stats.virtual_nodes_drawn);
     if (collect_timings)
     {
       dew_converter_data_source_get_frame_timings(_points.handle(), &_stats.tree_walk, &_stats.reconciliation, &_stats.upload, &_stats.refine, &_stats.frontier, &_stats.draw,
@@ -521,8 +432,6 @@ public:
     detach_dataset();
     _origin_anchor.reset();
     _axis_gizmo.reset();
-    _fps.reset();
-    _arcball.reset();
     _environment.reset();
     _points.reset();
     _gl.reset();
@@ -535,31 +444,29 @@ public:
 
   void key_pressed(vui::key_t key)
   {
-    if (!_fps)
-      return;
     switch (key)
     {
     case vui::key_t::w:
     case vui::key_t::up:
-      dew_fps_move(_fps.handle(), 0.0f, 0.0f, -1.3f);
+      _view.walk(0, 0, -1);
       break;
     case vui::key_t::s:
     case vui::key_t::down:
-      dew_fps_move(_fps.handle(), 0.0f, 0.0f, 1.3f);
+      _view.walk(0, 0, 1);
       break;
     case vui::key_t::a:
     case vui::key_t::left:
-      dew_fps_move(_fps.handle(), -1.3f, 0.0f, 0.0f);
+      _view.walk(-1, 0, 0);
       break;
     case vui::key_t::d:
     case vui::key_t::right:
-      dew_fps_move(_fps.handle(), 1.3f, 0.0f, 0.0f);
+      _view.walk(1, 0, 0);
       break;
     case vui::key_t::q:
-      dew_fps_move(_fps.handle(), 0.0f, -1.3f, 0.0f);
+      _view.walk(0, -1, 0);
       break;
     case vui::key_t::e:
-      dew_fps_move(_fps.handle(), 0.0f, 1.3f, 0.0f);
+      _view.walk(0, 1, 0);
       break;
     default:
       break;
@@ -573,42 +480,22 @@ public:
     const bool shift = vui::has(modifiers, vui::modifier_t::shift);
     const bool right_only = held.right && !held.left;
     if (right_only && shift)
-    {
-      if (_arcball)
-        dew_arcball_dolly(_arcball.handle(), dy);
-    }
+      _view.dolly(dy);
     else if (right_only && control)
-    {
-      if (_arcball)
-        dew_arcball_pan_ground(_arcball.handle(), dx, dy);
-    }
+      _view.pan_ground(dx, dy);
     else if (held.middle || right_only)
-    {
-      if (_arcball)
-        dew_arcball_pan(_arcball.handle(), dx, dy);
-    }
+      _view.pan(dx, dy);
     else if (held.left && control)
-    {
-      const float roll = (dx + dy) / 2;
-      if (_arcball)
-        dew_arcball_rotate(_arcball.handle(), 0.0f, 0.0f, roll);
-      else if (_fps)
-        dew_fps_rotate(_fps.handle(), 0.0f, 0.0f, roll);
-    }
+      _view.roll((dx + dy) / 2);
     else if (held.left)
-    {
-      if (_arcball)
-        dew_arcball_rotate(_arcball.handle(), dx, dy, 0.0f);
-      else if (_fps)
-        dew_fps_rotate(_fps.handle(), dx, dy, 0.0f);
-    }
+      _view.rotate(dx, dy);
   }
 
   // The wheel, in lines, positive away from the user.
   void scrolled(double lines)
   {
-    if (_arcball && lines != 0)
-      dew_arcball_zoom(_arcball.handle(), -float(lines) / 30);
+    if (lines != 0)
+      _view.zoom(-float(lines) / 30);
   }
 
 private:
@@ -650,125 +537,10 @@ private:
     _size = size;
     // What the scene draws is already encoded for the screen, which is how a plain RGBA8 is read.
     _picture = ui::gl_texture(_color, GL_RGBA8);
-    set_perspective();
+    _view.set_viewport(size.width, size.height);
     if (_points)
       dew_converter_data_source_set_viewport(_points.handle(), size.width, size.height);
     return true;
-  }
-
-  // The depth range fits datasets from some metres to kilometres across. One that is smaller than that
-  // (an object, in metres) or larger (a scene, in millimetres) gets a range of its own size.
-  void set_perspective()
-  {
-    const double across = _points ? diagonal(_aabb) : 0.0;
-    const double nearest = across > 0.0 ? std::min(0.1, across / 1000.0) : 0.1;
-    dew_camera_set_perspective(_camera.handle(), 45, _size.width, _size.height, nearest, std::max(100000.0, across * 10.0));
-  }
-
-  // The depths in front of each pixel of a part of the picture, bottom row first, with only the points drawn and each
-  // `point_size` large; infinite where there are none. Leaves the framebuffer for the scene to be drawn over.
-  std::vector<double> point_depths(int x, int y, int width, int height, double point_size)
-  {
-    const float shown_size = std::exchange(_gl->point_world_size, float(point_size));
-    const float shown_base = std::exchange(_gl->lod_scale_base, 1.0f);
-    _gl->points_only = true;
-    _gl->draw(clear(int(clear::color) | int(clear::depth)), _size.width, _size.height);
-    _gl->points_only = false;
-    _gl->point_world_size = shown_size;
-    _gl->lod_scale_base = shown_base;
-
-    std::vector<float> stored(size_t(width) * size_t(height));
-    glPixelStorei(GL_PACK_ALIGNMENT, 4);
-    glReadPixels(x, y, width, height, GL_DEPTH_COMPONENT, GL_FLOAT, stored.data());
-    double projection[16];
-    dew_camera_get_perspective_matrix(_camera.handle(), projection);
-    std::vector<double> depths(stored.size());
-    for (size_t i = 0; i < stored.size(); i++)
-      depths[i] = stored[i] < 1.0f ? projection[14] / (2.0 * double(stored[i]) - 1.0 + projection[10]) : std::numeric_limits<double>::infinity();
-    return depths;
-  }
-
-  // Fit a plane to the points that are seen in `area` and make it the one the arcball orbits in, around their middle.
-  void orbit_points_in(const area_t &area)
-  {
-    if (!_arcball || !_applied.render_points)
-      return;
-    const int left = std::clamp(int(std::floor(area.left * _size.width)), 0, _size.width - 1);
-    const int right = std::clamp(int(std::ceil(area.right * _size.width)), left + 1, _size.width);
-    const int bottom = std::clamp(int(std::floor((1.0 - area.bottom) * _size.height)), 0, _size.height - 1);
-    const int top = std::clamp(int(std::ceil((1.0 - area.top) * _size.height)), bottom + 1, _size.height);
-    const int width = right - left, height = top - bottom;
-
-    double view[16], projection[16], eye[3];
-    dew_camera_get_view_matrix(_camera.handle(), view);
-    dew_camera_get_perspective_matrix(_camera.handle(), projection);
-    dew_camera_get_eye(_camera.handle(), eye);
-    // The scene's depth range reaches from next to the eye to the horizon, which leaves little precision for the
-    // points. They get one that fits the dataset.
-    {
-      double nearest = 0, farthest = 0;
-      for (int n = 0; n < 3; n++)
-      {
-        const double outside = std::max({_aabb.min[n] - eye[n], eye[n] - _aabb.max[n], 0.0});
-        const double across = std::max(std::abs(_aabb.min[n] - eye[n]), std::abs(_aabb.max[n] - eye[n]));
-        nearest += outside * outside;
-        farthest += across * across;
-      }
-      const double far_plane = std::sqrt(farthest) + diagonal(_aabb);
-      // The distance to the box is not the depth, which is less off to the sides.
-      const double near_plane = std::max(std::sqrt(nearest) * 0.25, far_plane * 1e-4);
-      double fitted[16];
-      memcpy(fitted, projection, sizeof(fitted));
-      fitted[10] = -(far_plane + near_plane) / (far_plane - near_plane);
-      fitted[14] = -2.0 * far_plane * near_plane / (far_plane - near_plane);
-      dew_camera_set_perspective_matrix(_camera.handle(), fitted);
-    }
-
-    // Once as single pixels, which are where the points are. Between them what is behind shows through: so once more
-    // as discs large enough to close the gaps, and a point that is well behind those is not one that is seen.
-    const std::vector<double> depths = point_depths(left, bottom, width, height, 0.0);
-    std::vector<double> found;
-    std::ranges::copy_if(depths, std::back_inserter(found), [](double depth) { return std::isfinite(depth); });
-    std::vector<vec3d_t> points;
-    if (!found.empty())
-    {
-      std::ranges::nth_element(found, found.begin() + std::ptrdiff_t(found.size() / 2));
-      constexpr double disc_pixels = 8.0;
-      const double disc = disc_pixels * found[found.size() / 2] / (projection[5] * _size.height / 2.0);
-      const std::vector<double> surface = point_depths(left, bottom, width, height, disc);
-      // Every so many of them is as good as all of a large area.
-      const size_t step = std::max<size_t>(found.size() / 200000, 1);
-      size_t seen = 0;
-      for (int y = 0; y < height; y++)
-        for (int x = 0; x < width; x++)
-        {
-          const size_t i = size_t(y) * size_t(width) + size_t(x);
-          if (!std::isfinite(depths[i]) || depths[i] > surface[i] + 2.0 * disc || seen++ % step != 0)
-            continue;
-          // In the camera's own space, and from there to the dataset's: the view only turns and moves.
-          const double at[3] = {((left + x + 0.5) / _size.width * 2.0 - 1.0) * depths[i] / projection[0], ((bottom + y + 0.5) / _size.height * 2.0 - 1.0) * depths[i] / projection[5], -depths[i]};
-          points.push_back({eye[0] + view[0] * at[0] + view[1] * at[1] + view[2] * at[2], eye[1] + view[4] * at[0] + view[5] * at[1] + view[6] * at[2],
-                            eye[2] + view[8] * at[0] + view[9] * at[1] + view[10] * at[2]});
-        }
-    }
-    dew_camera_set_perspective_matrix(_camera.handle(), projection);
-
-    auto plane = fit_plane(points);
-    if (!plane)
-    {
-      _orbit_error = points.empty() ? "There are no points in that area." : "The points in that area do not make out a plane.";
-      return;
-    }
-    // Up is up where the plane is anything like level, and otherwise the side that it is seen from.
-    const vec3d_t to_eye = {eye[0] - plane->center[0], eye[1] - plane->center[1], eye[2] - plane->center[2]};
-    const double upwards_along_axis = along(_up, plane->normal.data());
-    const double upwards = std::abs(upwards_along_axis) > 0.5 ? upwards_along_axis : plane_fit_detail::dot(plane->normal, to_eye);
-    if (upwards < 0.0)
-      for (double &n : plane->normal)
-        n = -n;
-    dew_arcball_set_plane(_arcball.handle(), plane->center.data(), plane->normal.data());
-    _orbit_error.clear();
-    _fitted = plane;
   }
 
   // Take the dataset's sources out of the renderer. This has to come BEFORE they are destroyed:
@@ -841,22 +613,21 @@ private:
       dew_converter_data_set_rendered_attribute(source, attribute.c_str(), uint32_t(attribute.size()));
     }
 
-    wait_for_aabb(source, _aabb);
-    set_perspective();
+    dew_aabb_t aabb;
+    wait_for_aabb(source, aabb);
+    // Frame it: the new dataset is somewhere else entirely, so keeping the old camera would look
+    // like a failed load.
+    _view.show(aabb, wanted.up_axis);
     // A PLY file can be in any unit, so the size its points are drawn at goes by how large it is.
     if (ply_import_t::is_ply(name))
-      wanted.point_world_size = std::clamp(float(diagonal(_aabb) / 2000.0), k_smallest_point, k_largest_point);
+      wanted.point_world_size = std::clamp(float(diagonal(aabb) / 2000.0), k_smallest_point, k_largest_point);
 
-    wanted.min_point_spacing = float(diagonal(_aabb) / 2000.0);
+    wanted.min_point_spacing = float(diagonal(aabb) / 2000.0);
 
-    _up = up_of(wanted.up_axis);
-    _ground_z = lowest_along(_up, _aabb.min, _aabb.max);
-    const size_t up_index = size_t(wanted.up_axis / 2);
-    const double grid_size = std::max(_aabb.max[(up_index + 1) % 3] - _aabb.min[(up_index + 1) % 3], _aabb.max[(up_index + 2) % 3] - _aabb.min[(up_index + 2) % 3]) / 10.0;
-    if (auto environment = dewpp::environment_data_source_t::create(_renderer, _ground_z, grid_size))
+    if (auto environment = dewpp::environment_data_source_t::create(_renderer, _view.ground(), _view.grid_size()))
     {
       _environment = std::move(*environment);
-      dew_environment_data_source_set_up_axis(_environment.handle(), _up.data());
+      dew_environment_data_source_set_up_axis(_environment.handle(), _view.up().data());
     }
     else
       fmt::print(stderr, "Could not create the environment data source\n");
@@ -883,22 +654,20 @@ private:
     _applied.screen_fraction_threshold = initial.screen_fraction_threshold;
     _applied.render_density_px = initial.render_density_px;
     _applied.limit_spacing = initial.limit_spacing;
+    _applied.memory_budget_mb = initial.memory_budget_mb;
+    _applied.upload_budget_mb = initial.upload_budget_mb;
+    _applied.virtual_subnodes = initial.virtual_subnodes;
     _applied.debug_transitions = initial.debug_transitions;
     _applied.up_axis = wanted.up_axis;
 
-    // Frame it: the new dataset is somewhere else entirely, so keeping the old camera would look
-    // like a failed load.
-    frame_dataset();
-    // std::array rather than double[3]: the wrapper takes fixed-size arrays by reference, which is what
-    // makes the length part of the type instead of a convention.
-    const std::array<double, 3> center = get_aabb_center(_aabb);
+    const vec3d_t center = middle(aabb);
 
-    if (auto axis_gizmo = dewpp::axis_gizmo_data_source_t::create(_renderer, center, diagonal(_aabb) * 0.05))
+    if (auto axis_gizmo = dewpp::axis_gizmo_data_source_t::create(_renderer, center, diagonal(aabb) * 0.05))
     {
       _axis_gizmo = std::move(*axis_gizmo);
       dew_renderer_add_data_source(_renderer.handle(), dew_axis_gizmo_data_source_get(_axis_gizmo.handle()));
     }
-    if (auto origin_anchor = dewpp::origin_anchor_data_source_t::create(_renderer, center, std::min(1.0, diagonal(_aabb) * 0.02)))
+    if (auto origin_anchor = dewpp::origin_anchor_data_source_t::create(_renderer, center, std::min(1.0, diagonal(aabb) * 0.02)))
     {
       _origin_anchor = std::move(*origin_anchor);
       dew_renderer_add_data_source(_renderer.handle(), dew_origin_anchor_data_source_get(_origin_anchor.handle()));
@@ -908,38 +677,13 @@ private:
     return true;
   }
 
-  void frame_dataset()
+  void apply_up_axis()
   {
-    const size_t up_index = size_t(_applied.up_axis / 2);
-    double view_direction[3] = {};
-    view_direction[(up_index + 2) % 3] = -1.0;
-    dew_camera_look_at_aabb(_camera.handle(), &_aabb, view_direction, _up.data());
-    if (_applied.arcball)
-      make_arcball(get_aabb_center(_aabb));
-  }
-
-  void apply_up_axis(int axis)
-  {
-    _applied.up_axis = axis;
-    _up = up_of(axis);
-    _ground_z = lowest_along(_up, _aabb.min, _aabb.max);
+    _view.set_up_axis(wanted.up_axis);
     if (_environment)
     {
-      dew_environment_data_source_set_up_axis(_environment.handle(), _up.data());
-      dew_environment_data_source_set_ground_z(_environment.handle(), _ground_z);
-    }
-    frame_dataset();
-  }
-
-  void make_arcball(const std::array<double, 3> &center)
-  {
-    _fps.reset();
-    _fitted.reset();
-    _orbit_error.clear();
-    if (auto arcball = dewpp::arcball_t::create(_camera, center))
-    {
-      _arcball = std::move(*arcball);
-      dew_arcball_set_up_axis(_arcball.handle(), _up.data());
+      dew_environment_data_source_set_up_axis(_environment.handle(), _view.up().data());
+      dew_environment_data_source_set_ground_z(_environment.handle(), _view.ground());
     }
   }
 
@@ -949,25 +693,8 @@ private:
       return;
     auto *source = _points.handle();
     if (wanted.up_axis != _applied.up_axis)
-      apply_up_axis(wanted.up_axis);
-    if (wanted.arcball != _applied.arcball)
-    {
-      if (wanted.arcball)
-      {
-        // Orbit a point ahead of where the FPS camera stands, half the dataset's diagonal away.
-        double eye[3], fwd[3];
-        dew_camera_get_eye(_camera.handle(), eye);
-        dew_camera_get_forward(_camera.handle(), fwd);
-        const double orbit_dist = diagonal(_aabb) * 0.5;
-        make_arcball({eye[0] + fwd[0] * orbit_dist, eye[1] + fwd[1] * orbit_dist, eye[2] + fwd[2] * orbit_dist});
-      }
-      else
-      {
-        _arcball.reset();
-        if (auto fps = dewpp::fps_t::create(_camera))
-          _fps = std::move(*fps);
-      }
-    }
+      apply_up_axis();
+    _view.set_orbiting(wanted.arcball);
     if (wanted.render_points != _applied.render_points)
     {
       if (wanted.render_points)
@@ -988,8 +715,14 @@ private:
       dew_converter_data_source_set_min_point_spacing(source, wanted.limit_spacing ? double(wanted.min_point_spacing) : 0.0);
     if (wanted.gpu_memory_budget_mb != _applied.gpu_memory_budget_mb)
       dew_converter_data_source_set_gpu_memory_budget(source, size_t(wanted.gpu_memory_budget_mb) * 1024 * 1024);
+    if (wanted.memory_budget_mb != _applied.memory_budget_mb)
+      dew_converter_data_source_set_memory_budget(source, uint64_t(wanted.memory_budget_mb) * 1024 * 1024);
+    if (wanted.upload_budget_mb != _applied.upload_budget_mb)
+      dew_converter_data_source_set_upload_budget_per_frame(source, size_t(wanted.upload_budget_mb) * 1024 * 1024);
     if (wanted.max_in_flight_io != _applied.max_in_flight_io)
       dew_converter_data_source_set_max_in_flight_io(source, wanted.max_in_flight_io);
+    if (wanted.virtual_subnodes != _applied.virtual_subnodes)
+      dew_converter_data_source_set_enable_virtual_subtrees(source, wanted.virtual_subnodes ? 1 : 0);
     if (wanted.show_bounding_boxes != _applied.show_bounding_boxes)
       dew_converter_data_source_set_show_bounding_boxes(source, wanted.show_bounding_boxes ? 1 : 0);
     if (wanted.debug_transitions != _applied.debug_transitions)
@@ -1006,6 +739,7 @@ private:
   // no create/destroy pairing to get wrong and no hand-rolled unique_ptr deleter.
   dewpp::renderer_t _renderer;
   dewpp::camera_t _camera;
+  view_camera_t _view;
   std::optional<gl_renderer> _gl;
   // The file that is being converted, and the one that was and is shown: its dataset goes with it, so it
   // is let go after the source that reads it.
@@ -1013,8 +747,6 @@ private:
   std::unique_ptr<ply_import_t> _shown_import;
   dewpp::converter_data_source_t _points;
   dewpp::environment_data_source_t _environment;
-  dewpp::arcball_t _arcball;
-  dewpp::fps_t _fps;
   dewpp::axis_gizmo_data_source_t _axis_gizmo;
   dewpp::origin_anchor_data_source_t _origin_anchor;
 
@@ -1022,15 +754,10 @@ private:
   stats_t _stats;
   std::optional<request_t> _request;
   std::optional<area_t> _orbit_area;
-  std::optional<fitted_plane_t> _fitted;
-  std::string _orbit_error;
   std::string _url;
   std::string _connection;
   std::string _error;
   std::vector<std::string> _attribute_names;
-  dew_aabb_t _aabb{};
-  double _ground_z = 0;
-  std::array<double, 3> _up = {0.0, 0.0, 1.0};
   // The picture: a colour texture and a depth buffer of _size pixels behind a framebuffer object.
   GLuint _framebuffer = 0;
   GLuint _color = 0;
@@ -1216,7 +943,7 @@ public:
   // A slider that has the focus moves with the arrow keys.
   [[nodiscard]] bool sliding() const
   {
-    return _threshold.focused() || _density.focused() || _spacing.focused() || _budget.focused() || _in_flight.focused() || _point_size.focused() || _lod_base.focused();
+    return _threshold.focused() || _density.focused() || _spacing.focused() || _budget.focused() || _memory_budget.focused() || _upload_budget.focused() || _in_flight.focused() || _point_size.focused() || _lod_base.focused();
   }
 
   [[nodiscard]] ui::node_t view() const
@@ -1271,14 +998,20 @@ public:
 
     if (loaded)
     {
-      rows.push_back(ui::label({.text = "View", .size = 17}));
+      view_camera_t &view = _viewer->view();
+      rows.push_back(ui::label({.text = "Camera", .size = 17}));
       {
         sized_t arcball = button(_arcball, {.label = "Orbit", .primary = now.arcball});
         sized_t fps = button(_fps, {.label = "FPS", .primary = !now.arcball});
         const int width = arcball.width + k_gap + fps.width;
-        rows.push_back(line("Camera", {width, ui::row_t{.gap = k_gap, .children = {std::move(arcball.node), std::move(fps.node)}}}, room));
+        rows.push_back(line("Mode", {width, ui::row_t{.gap = k_gap, .children = {std::move(arcball.node), std::move(fps.node)}}}, room));
       }
-      rows.push_back(line("Up axis", {label_width("+X") + 48, ui::mount(_up_axis, {.options = k_up_axes, .selected = now.up_axis})}, room));
+      rows.push_back(line("Up axis", {label_width("+X") + 48, ui::mount(_up_axis, {.options = {k_up_axes.begin(), k_up_axes.end()}, .selected = now.up_axis})}, room));
+      {
+        std::vector<sized_t> buttons;
+        buttons.push_back(button(_reset_view, {.label = "Reset view"}));
+        rows.push_back(flow(std::move(buttons), room));
+      }
       if (now.arcball)
       {
         rows.push_back(ui::mount(_show_plane, {.label = "Camera plane", .checked = now.show_plane}));
@@ -1291,14 +1024,20 @@ public:
           rows.push_back(flow(std::move(buttons), room));
           if (_viewer->picking)
             rows.push_back(ui::label({.text = wrapped("Drag a rectangle over the points to orbit in their average plane.", wrap), .muted = true}));
-          else if (!_viewer->orbit_error().empty())
-            rows.push_back(ui::label({.text = wrapped(_viewer->orbit_error(), wrap), .color = k_failed}));
-          std::string about = fmt::format("Tilt: {:.2f} degrees", _viewer->orbit_tilt());
-          if (const auto &fitted = _viewer->fitted())
+          else if (!view.orbit_error().empty())
+            rows.push_back(ui::label({.text = wrapped(view.orbit_error(), wrap), .color = k_failed}));
+          std::string about = fmt::format("Tilt: {:.2f} degrees", view.tilt());
+          if (const auto &fitted = view.fitted())
             about += fmt::format("\nPoints: {}, {:.3g} off it (RMS)", fitted->used, fitted->spread);
           rows.push_back(ui::label({.text = std::move(about), .muted = true}));
         }
       }
+      rows.push_back(ui::label({.text = wrapped(now.arcball ? "Drag to orbit, right-drag to pan, ctrl+right to pan on the ground, shift+right to dolly, scroll to zoom."
+                                                            : "Drag to look around, ctrl+drag to roll, WASD or the arrow keys to move, Q and E to go down and up.",
+                                                wrap),
+                                .muted = true}));
+
+      rows.push_back(ui::label({.text = "Appearance", .size = 17}));
       rows.push_back(ui::mount(_render_points, {.label = "Render points", .checked = now.render_points}));
       if (!_viewer->attributes().empty())
       {
@@ -1308,26 +1047,38 @@ public:
           widest = std::max(widest, label_width(attribute));
         rows.push_back(line("Attribute", {widest + 48, ui::mount(_attribute, {.options = _viewer->attributes(), .selected = now.attribute})}, room));
       }
-      rows.push_back(under("Screen fraction threshold", ui::mount(_threshold, {.value = now.screen_fraction_threshold, .min = 0.01f, .max = 1.0f, .logarithmic = true, .width = room}),
+      rows.push_back(under("Point world size", ui::mount(_point_size, {.value = now.point_world_size, .min = k_smallest_point, .max = k_largest_point, .logarithmic = true, .width = room}),
+                           fmt::format("{:.4f}", now.point_world_size)));
+      rows.push_back(under("LOD scale base", ui::mount(_lod_base, {.value = now.lod_scale_base, .min = 1.0f, .max = 5.0f, .width = room}), fmt::format("{:.2f}", now.lod_scale_base)));
+
+      rows.push_back(ui::label({.text = "Detail", .size = 17}));
+      rows.push_back(under("Screen fraction threshold", ui::mount(_threshold, {.value = now.screen_fraction_threshold, .min = 0.01f, .max = 3.0f, .logarithmic = true, .width = room}),
                            fmt::format("{:.2f}", now.screen_fraction_threshold)));
       rows.push_back(under("Render density (px)", ui::mount(_density, {.value = now.render_density_px, .min = 0.5f, .max = 6.0f, .width = room}), fmt::format("{:.1f}", now.render_density_px)));
       rows.push_back(ui::mount(_limit_spacing, {.label = "Limit point spacing", .checked = now.limit_spacing}));
       if (now.limit_spacing)
       {
-        const float across = std::max(float(_viewer->across()), 1e-6f);
+        const float across = std::max(float(diagonal(view.aabb())), 1e-6f);
         rows.push_back(under("Least spacing", ui::mount(_spacing, {.value = now.min_point_spacing, .min = across / 50000.0f, .max = across / 50.0f, .logarithmic = true, .width = room}),
                              fmt::format("{:.4g}", _viewer->stats().point_spacing)));
       }
+
+      rows.push_back(ui::label({.text = "Streaming", .size = 17}));
       rows.push_back(under("GPU memory budget (MB)", ui::mount(_budget, {.value = float(now.gpu_memory_budget_mb), .min = 64.0f, .max = 4096.0f, .width = room}),
                            fmt::format("{}", now.gpu_memory_budget_mb)));
+      rows.push_back(under("CPU memory budget (MB)", ui::mount(_memory_budget, {.value = float(now.memory_budget_mb), .min = 128.0f, .max = 1024.0f, .width = room}),
+                           fmt::format("{}", now.memory_budget_mb)));
+      rows.push_back(
+        under("Upload per frame (MB)", ui::mount(_upload_budget, {.value = float(now.upload_budget_mb), .min = 1.0f, .max = 64.0f, .width = room}), fmt::format("{}", now.upload_budget_mb)));
       rows.push_back(
         under("Max in-flight IO", ui::mount(_in_flight, {.value = float(now.max_in_flight_io), .min = 8.0f, .max = 512.0f, .width = room}), fmt::format("{}", now.max_in_flight_io)));
+
+      rows.push_back(ui::label({.text = "Scene", .size = 17}));
+      rows.push_back(ui::mount(_virtual_subnodes, {.label = "Virtual subnodes", .checked = now.virtual_subnodes}));
       rows.push_back(ui::mount(_bounding_boxes, {.label = "Show bounding boxes", .checked = now.show_bounding_boxes}));
       rows.push_back(ui::mount(_debug_transitions, {.label = "Debug transitions", .checked = now.debug_transitions}));
-      rows.push_back(under("Point world size", ui::mount(_point_size, {.value = now.point_world_size, .min = k_smallest_point, .max = k_largest_point, .logarithmic = true, .width = room}),
-                           fmt::format("{:.4f}", now.point_world_size)));
-      rows.push_back(under("LOD scale base", ui::mount(_lod_base, {.value = now.lod_scale_base, .min = 1.0f, .max = 5.0f, .width = room}), fmt::format("{:.1f}", now.lod_scale_base)));
 
+      rows.push_back(ui::label({.text = "Stats", .size = 17}));
       const stats_t &stats = _viewer->stats();
       if (stats.points_rendered >= 1000000)
         rows.push_back(ui::label(fmt::format("Points rendered: {:.2f} M", double(stats.points_rendered) / 1000000.0)));
@@ -1335,6 +1086,19 @@ public:
         rows.push_back(ui::label(fmt::format("Points rendered: {:.1f} K", double(stats.points_rendered) / 1000.0)));
       else
         rows.push_back(ui::label(fmt::format("Points rendered: {}", stats.points_rendered)));
+      {
+        const dew_aabb_t &bounds = view.aabb();
+        const auto mb = [](uint64_t bytes) { return double(bytes) / (1024.0 * 1024.0); };
+        rows.push_back(ui::label({.text = wrapped(fmt::format("Bounds: [{:.5g}, {:.5g}, {:.5g}] to [{:.5g}, {:.5g}, {:.5g}]", bounds.min[0], bounds.min[1], bounds.min[2], bounds.max[0], bounds.max[1], bounds.max[2]), wrap)}));
+        rows.push_back(ui::label(fmt::format("Promoted leaves: {}\n"
+                                             "Virtual nodes drawn: {}\n"
+                                             "Virtual GPU: {:.1f} MB\n"
+                                             "Resident CPU: {:.1f} MB\n"
+                                             "Backlog: {:.1f} MB\n"
+                                             "Read cache: {:.1f} MB",
+                                             stats.promoted_leaves, stats.virtual_nodes_drawn, mb(stats.virtual_gpu_bytes), mb(stats.resident_bytes), mb(stats.backlog_bytes),
+                                             mb(stats.read_cache_bytes))));
+      }
 
       rows.push_back(ui::mount(_timings, {.label = "Frame timings", .checked = _show_timings}));
       if (_show_timings)
@@ -1379,10 +1143,10 @@ public:
   {
     auto preset_sources = _presets | std::views::transform([](ui::button_t &button) -> ui::pressable_t & { return button.press; });
     auto preset_presses = ui::subscribe<ui::press_event_t>(preset_sources);
-    auto presses = ui::subscribe<ui::press_event_t>(_open_other.press, _browse.press, _open.press, _cancel.press, _arcball.press, _fps.press, _pick_area.press, _level.press, _flip.press);
-    auto toggles = ui::subscribe<ui::toggle_event_t>(_show_plane.changed, _render_points.changed, _limit_spacing.changed, _bounding_boxes.changed, _debug_transitions.changed, _timings.changed);
+    auto presses = ui::subscribe<ui::press_event_t>(_open_other.press, _browse.press, _open.press, _cancel.press, _arcball.press, _fps.press, _reset_view.press, _pick_area.press, _level.press, _flip.press);
+    auto toggles = ui::subscribe<ui::toggle_event_t>(_show_plane.changed, _render_points.changed, _limit_spacing.changed, _virtual_subnodes.changed, _bounding_boxes.changed, _debug_transitions.changed, _timings.changed);
     auto selections = ui::subscribe<ui::select_event_t>(_attribute.changed, _up_axis.changed);
-    auto slides = ui::subscribe<slide_event_t>(_threshold.changed, _density.changed, _spacing.changed, _budget.changed, _in_flight.changed, _point_size.changed, _lod_base.changed);
+    auto slides = ui::subscribe<slide_event_t>(_threshold.changed, _density.changed, _spacing.changed, _budget.changed, _memory_budget.changed, _upload_budget.changed, _in_flight.changed, _point_size.changed, _lod_base.changed);
     auto edits = ui::subscribe<ui::line_edit_event_t>(_url_edit.changed, _connection_edit.changed);
     auto submits = ui::subscribe<ui::line_edit_event_t>(_url_edit.submitted, _connection_edit.submitted);
     // The scene changes without the controls being told: points stream in, a dataset arrives.
@@ -1431,9 +1195,11 @@ public:
         else if (source == &_pick_area.press)
           _viewer->picking = !_viewer->picking;
         else if (source == &_level.press)
-          _viewer->orbit_level();
+          _viewer->view().level();
         else if (source == &_flip.press)
-          _viewer->flip_plane();
+          _viewer->view().flip();
+        else if (source == &_reset_view.press)
+          _viewer->view().reset();
         else
         {
           wanted.arcball = source == &_arcball.press;
@@ -1453,6 +1219,8 @@ public:
           wanted.render_points = toggle.checked;
         else if (toggle.source == &_limit_spacing)
           wanted.limit_spacing = toggle.checked;
+        else if (toggle.source == &_virtual_subnodes)
+          wanted.virtual_subnodes = toggle.checked;
         else if (toggle.source == &_bounding_boxes)
           wanted.show_bounding_boxes = toggle.checked;
         else if (toggle.source == &_debug_transitions)
@@ -1481,6 +1249,10 @@ public:
           wanted.min_point_spacing = slide.value;
         else if (slide.source == &_budget)
           wanted.gpu_memory_budget_mb = int(std::lround(slide.value));
+        else if (slide.source == &_memory_budget)
+          wanted.memory_budget_mb = int(std::lround(slide.value));
+        else if (slide.source == &_upload_budget)
+          wanted.upload_budget_mb = int(std::lround(slide.value));
         else if (slide.source == &_in_flight)
           wanted.max_in_flight_io = int(std::lround(slide.value));
         else if (slide.source == &_point_size)
@@ -1539,11 +1311,11 @@ private:
   unsigned _generation = 0;
 
   std::array<ui::button_t, k_public_datasets.size()> _presets;
-  ui::button_t _open_other, _browse, _open, _cancel, _arcball, _fps, _pick_area, _level, _flip;
+  ui::button_t _open_other, _browse, _open, _cancel, _arcball, _fps, _reset_view, _pick_area, _level, _flip;
   ui::line_edit_t _url_edit, _connection_edit;
-  ui::checkbox_t _show_plane, _render_points, _limit_spacing, _bounding_boxes, _debug_transitions, _timings;
+  ui::checkbox_t _show_plane, _render_points, _limit_spacing, _virtual_subnodes, _bounding_boxes, _debug_transitions, _timings;
   ui::combobox_t _attribute, _up_axis;
-  slider_t _threshold, _density, _spacing, _budget, _in_flight, _point_size, _lod_base;
+  slider_t _threshold, _density, _spacing, _budget, _memory_budget, _upload_budget, _in_flight, _point_size, _lod_base;
 };
 
 // ---- the window

@@ -50,13 +50,23 @@ http://localhost:5173/?url=s3://pointstest/synth&connection=endpoint%3Dhttp%3A%2
 
 ## Controls
 
-| Input | Action |
-| --- | --- |
-| drag | orbit |
-| right-drag | pan |
-| shift + right-drag | dolly |
-| scroll | zoom |
-| Attribute dropdown | switch the colored attribute |
+The panel has the same view controls as the desktop viewer (`renderer_example`), under the same names.
+
+| Input | Orbit | FPS |
+| --- | --- | --- |
+| drag | orbit | look around |
+| ctrl + drag | | roll |
+| right-drag or middle-drag | pan | |
+| ctrl + right-drag | pan on the ground | |
+| shift + right-drag | dolly | |
+| scroll | zoom | |
+| one finger | orbit | look around |
+| two fingers | pinch to zoom, drag to pan | |
+| W A S D, arrow keys | | move |
+| Q, E | | move down, up |
+
+With **Camera plane** on, **Select area** takes the next drag as a rectangle and orbits in the average plane of
+the points in it. Escape calls it off.
 
 ## CORS
 

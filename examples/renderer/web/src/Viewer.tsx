@@ -1,5 +1,5 @@
 import type { RefObject } from 'react';
-import { CANVAS_ID, type RendererStatus } from './usePointCloudRenderer';
+import { CANVAS_ID, type PickedRect, type RendererStatus } from './usePointCloudRenderer';
 
 function StatusLine({ status, error }: { status: RendererStatus; error: string | null }) {
   if (status === 'connecting') return <div className="badge badge--busy">Connecting…</div>;
@@ -13,14 +13,19 @@ export function Viewer({
   canvasRef,
   status,
   error,
+  picking,
+  pickedRect,
 }: {
   canvasRef: RefObject<HTMLCanvasElement>;
   status: RendererStatus;
   error: string | null;
+  picking: boolean;
+  pickedRect: PickedRect | null;
 }) {
   return (
-    <div className="viewer">
+    <div className={picking ? 'viewer viewer--picking' : 'viewer'}>
       <canvas id={CANVAS_ID} ref={canvasRef} className="viewer__canvas" />
+      {pickedRect && <div className="viewer__picked" style={pickedRect} />}
 
       <div className="viewer__overlay">
         <StatusLine status={status} error={error} />

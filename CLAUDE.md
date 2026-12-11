@@ -303,7 +303,10 @@ coarse-to-fine order that has one point per such cell.
 - `slider.h` — the example's own slider widget (vui has none yet)
 - `plane_fit.h` — a least squares plane that ignores what is far off it. "Camera plane" in the viewer shows the plane
   the arcball orbits in (`gl_renderer::draw_plane`); picking an area there reads the depths of the points drawn in it
-  (`viewer_t::orbit_points_in`), fits a plane to those and hands it to `dew_arcball_set_plane`
+  (`view_camera_t::orbit_points_in`), fits a plane to those and hands it to `dew_arcball_set_plane`
+- `view_camera.h` — the camera that this viewer and the web one (`renderer_wasm.cpp`) share: orbit or FPS, the up
+  axis, Reset view, Level, Flip and picking a plane. The two panels (`panel_t` and `web/src/Controls.tsx`) offer the
+  same controls under the same names: change both. `deploy/Dockerfile` lists the headers the web build needs
 
 Pattern for implementing a custom renderer:
 1. Create `dew_renderer_callbacks_t` with your graphics API's buffer/texture lifecycle functions

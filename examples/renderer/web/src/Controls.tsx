@@ -1,19 +1,6 @@
-import { useEffect, useState } from 'react';
-import type { Aabb, MemoryStats } from './dewRender';
-import type { ViewControls, VirtualStats } from './usePointCloudRenderer';
-
-interface ControlsProps {
-  attributes: string[];
-  activeAttribute: string | null;
-  setActiveAttribute: (name: string) => void;
-  controls: ViewControls;
-  setControl: <K extends keyof ViewControls>(key: K, value: ViewControls[K]) => void;
-  getVirtualStats: () => VirtualStats | null;
-  getMemoryStats: () => MemoryStats | null;
-  resetView: () => void;
-  pointsRendered: number;
-  aabb: Aabb | null;
-}
+import { useEffect, useState, type ReactNode } from 'react';
+import type { FrameTimings } from './dewRender';
+import { UP_AXES, diagonal, type Diagnostics, type RendererState, type ViewControls } from './usePointCloudRenderer';
 
 function Slider({
   label,
@@ -22,258 +9,350 @@ function Slider({
   min,
   max,
   step,
+  logarithmic = false,
   onChange,
-  format,
+  text,
 }: {
   label: string;
   title?: string;
   value: number;
   min: number;
   max: number;
-  step: number;
+  step?: number;
+  logarithmic?: boolean;
   onChange: (v: number) => void;
-  format: (v: number) => string;
+  text: string;
 }) {
+  const ratio = max / min;
   return (
     <label className="ctl" title={title}>
       <span className="ctl__label">
         {label}
-        <b>{format(value)}</b>
+        <b>{text}</b>
       </span>
       <input
         type="range"
-        min={min}
-        max={max}
-        step={step}
-        value={value}
-        onChange={(e) => onChange(e.currentTarget.valueAsNumber)}
+        min={logarithmic ? 0 : min}
+        max={logarithmic ? 1 : max}
+        step={logarithmic ? 0.001 : step}
+        value={logarithmic ? Math.log(value / min) / Math.log(ratio) : value}
+        onChange={(e) => {
+          const at = e.currentTarget.valueAsNumber;
+          onChange(logarithmic ? min * Math.pow(ratio, at) : at);
+        }}
       />
     </label>
   );
 }
 
-const fmtVec = (v: [number, number, number]) => `[${v.map((x) => x.toFixed(0)).join(', ')}]`;
+function Checkbox({
+  label,
+  title,
+  checked,
+  onChange,
+}: {
+  label: string;
+  title?: string;
+  checked: boolean;
+  onChange: (on: boolean) => void;
+}) {
+  return (
+    <label className="ctl ctl--check" title={title}>
+      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.currentTarget.checked)} />
+      <span>{label}</span>
+    </label>
+  );
+}
+
+function Stat({ label, title, children }: { label: string; title?: string; children: ReactNode }) {
+  return (
+    <div className="ctl__stat" title={title}>
+      <span>{label}</span>
+      <b>{children}</b>
+    </div>
+  );
+}
+
+const significant = (x: number, digits: number) => String(Number(x.toPrecision(digits)));
+const fmtVec = (v: [number, number, number]) => `[${v.map((x) => significant(x, 5)).join(', ')}]`;
 const fmtMb = (bytes: number) => `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 
-/** The live view controls, ported from the desktop app's "Input" panel. Lives in the sidebar. */
-export function Controls({
-  attributes,
-  activeAttribute,
-  setActiveAttribute,
-  controls,
-  setControl,
-  getVirtualStats,
-  getMemoryStats,
-  resetView,
-  pointsRendered,
-  aabb,
-}: ControlsProps) {
-  // Poll virtual-subnode + memory telemetry a couple of times a second for the diagnostics panel.
-  const [vstats, setVstats] = useState<VirtualStats | null>(null);
-  const [mstats, setMstats] = useState<MemoryStats | null>(null);
+function timingLines(t: FrameTimings, transitions: boolean): string {
+  const rows: [string, string | number][] = [
+    ['Frames', `${t.framesPerSecond} a second`],
+    ['Total', `${t.total.toFixed(2)} ms`],
+    ['Tree Walk', `${t.treeWalk.toFixed(2)} ms`],
+    ['Reconciliation', `${t.reconciliation.toFixed(2)} ms`],
+    ['GPU Upload', `${t.upload.toFixed(2)} ms`],
+    ['Refine', `${t.refine.toFixed(2)} ms`],
+    ['Frontier I/O', `${t.frontier.toFixed(2)} ms`],
+    ['Draw Emission', `${t.draw.toFixed(2)} ms`],
+    ['Eviction', `${t.eviction.toFixed(2)} ms`],
+    ['Walker Nodes', t.walkerNodes],
+    ['Walker Points', `${(t.walkerPoints / 1e6).toFixed(2)} M`],
+    ['Trees Pending', t.treesPending],
+    ['Registry Nodes', t.registryNodes],
+    ['Active Set', t.activeSet],
+    ['Nodes Drawn', t.nodesDrawn],
+    ['IO In-Flight', t.ioInFlight],
+  ];
+  if (transitions) {
+    rows.push(['Transitioning', t.transitioning], ['Evicted', t.evicted], ['Reconcile Dest', t.reconcileDestroyed]);
+  }
+  return rows.map(([name, value]) => `${`${name}:`.padEnd(17)}${value}`).join('\n');
+}
+
+/** The live view controls, the same ones the desktop app has. Lives in the sidebar. */
+export function Controls({ renderer }: { renderer: RendererState }) {
+  const { controls, setControl, getDiagnostics, picking, setPicking, aabb } = renderer;
+  const [showTimings, setShowTimings] = useState(false);
+  const [stats, setStats] = useState<Diagnostics | null>(null);
   useEffect(() => {
-    const id = window.setInterval(() => {
-      setVstats(getVirtualStats());
-      setMstats(getMemoryStats());
-    }, 500);
+    const id = window.setInterval(() => setStats(getDiagnostics()), 200);
     return () => window.clearInterval(id);
-  }, [getVirtualStats, getMemoryStats]);
+  }, [getDiagnostics]);
+
+  const slide = (key: { [K in keyof ViewControls]: ViewControls[K] extends number ? K : never }[keyof ViewControls]) => ({
+    value: controls[key],
+    onChange: (v: number) => setControl(key, v),
+  });
+  const check = (key: { [K in keyof ViewControls]: ViewControls[K] extends boolean ? K : never }[keyof ViewControls]) => ({
+    checked: controls[key],
+    onChange: (on: boolean) => setControl(key, on),
+  });
+  const across = aabb ? Math.max(diagonal(aabb), 1e-6) : 1;
+  const plane = stats?.orbitPlane;
 
   return (
     <div className="controls">
       <section className="controls__section">
         <h2>Camera</h2>
-        <button type="button" className="btn btn--ghost" onClick={resetView}>
-          Reset view
-        </button>
+        <span className="ctl__label">Mode</span>
+        <div className="controls__buttons" role="group" aria-label="Mode">
+          <button
+            type="button"
+            className={controls.orbiting ? 'btn' : 'btn btn--ghost'}
+            aria-pressed={controls.orbiting}
+            onClick={() => setControl('orbiting', true)}
+          >
+            Orbit
+          </button>
+          <button
+            type="button"
+            className={controls.orbiting ? 'btn btn--ghost' : 'btn'}
+            aria-pressed={!controls.orbiting}
+            onClick={() => setControl('orbiting', false)}
+          >
+            FPS
+          </button>
+        </div>
+        <label className="ctl">
+          <span className="ctl__label">Up axis</span>
+          <select value={controls.upAxis} onChange={(e) => setControl('upAxis', Number(e.target.value))}>
+            {UP_AXES.map((name, i) => (
+              <option key={name} value={i}>
+                {name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <div className="controls__buttons">
+          <button type="button" className="btn btn--ghost" onClick={renderer.resetView}>
+            Reset view
+          </button>
+        </div>
+        {controls.orbiting && <Checkbox label="Camera plane" {...check('showPlane')} />}
+        {controls.orbiting && controls.showPlane && (
+          <>
+            <div className="controls__buttons">
+              <button
+                type="button"
+                className={picking ? 'btn btn--ghost' : 'btn'}
+                disabled={!controls.renderPoints}
+                onClick={() => setPicking(!picking)}
+              >
+                {picking ? 'Cancel' : 'Select area'}
+              </button>
+              <button type="button" className="btn btn--ghost" onClick={renderer.levelPlane}>
+                Level
+              </button>
+              <button type="button" className="btn btn--ghost" onClick={renderer.flipPlane}>
+                Flip
+              </button>
+            </div>
+            {picking ? (
+              <p className="controls__hint">Drag a rectangle over the points to orbit in their average plane.</p>
+            ) : (
+              plane?.error && <p className="controls__error">{plane.error}</p>
+            )}
+            {plane && (
+              <p className="controls__hint">
+                Tilt: {plane.tilt.toFixed(2)} degrees
+                {plane.points > 0 && (
+                  <>
+                    <br />
+                    Points: {plane.points}, {significant(plane.spread, 3)} off it (RMS)
+                  </>
+                )}
+              </p>
+            )}
+          </>
+        )}
         <p className="controls__hint">
-          Drag orbit · right-drag pan · ctrl+right pan-ground · shift+right dolly · scroll zoom · 1 finger orbit ·
-          pinch zoom · 2-finger drag move
+          {controls.orbiting
+            ? 'Drag to orbit, right-drag to pan, ctrl+right to pan on the ground, shift+right to dolly, scroll to zoom. One finger orbits, two pinch to zoom and drag to pan.'
+            : 'Drag to look around, ctrl+drag to roll, WASD or the arrow keys to move, Q and E to go down and up.'}
         </p>
       </section>
 
       <section className="controls__section">
         <h2>Appearance</h2>
+        <Checkbox label="Render points" {...check('renderPoints')} />
         <label className="ctl">
           <span className="ctl__label">Attribute</span>
-          <select value={activeAttribute ?? ''} onChange={(e) => setActiveAttribute(e.target.value)}>
-            {attributes.map((name) => (
+          <select value={renderer.activeAttribute ?? ''} onChange={(e) => renderer.setActiveAttribute(e.target.value)}>
+            {renderer.attributes.map((name) => (
               <option key={name} value={name}>
                 {name}
               </option>
             ))}
           </select>
         </label>
-        <Slider
-          label="Point size"
-          value={controls.pointSize}
-          min={0.005}
-          max={0.5}
-          step={0.005}
-          onChange={(v) => setControl('pointSize', v)}
-          format={(v) => v.toFixed(3)}
-        />
-        <Slider
-          label="LOD scale"
-          value={controls.lodScaleBase}
-          min={1.0}
-          max={5.0}
-          step={0.05}
-          onChange={(v) => setControl('lodScaleBase', v)}
-          format={(v) => v.toFixed(2)}
-        />
+        <Slider label="Point world size" {...slide('pointSize')} min={0.0001} max={1} logarithmic text={controls.pointSize.toFixed(4)} />
+        <Slider label="LOD scale base" {...slide('lodScaleBase')} min={1} max={5} step={0.05} text={controls.lodScaleBase.toFixed(2)} />
       </section>
 
       <section className="controls__section">
         <h2>Detail</h2>
         <Slider
-          label="Density (px, lower = denser)"
-          title="On-screen spacing between drawn points WITHIN a node. Lower = denser. Draw-time thinning only — no extra streaming or GPU memory."
-          value={controls.renderDensityPx}
-          min={0.5}
-          max={6.0}
-          step={0.1}
-          onChange={(v) => setControl('renderDensityPx', v)}
-          format={(v) => `${v.toFixed(1)}px`}
+          label="Screen fraction threshold"
+          title="Which nodes stream in (how deep the octree is walked). Lower = finer detail, but more IO and GPU memory."
+          {...slide('pixelErrorThreshold')}
+          min={0.01}
+          max={3}
+          logarithmic
+          text={controls.pixelErrorThreshold.toFixed(2)}
         />
         <Slider
-          label="Pixel error (lower = finer)"
-          title="Octree refinement — WHICH nodes stream in (how deep the tree is walked). Lower = finer detail, but more IO and GPU memory."
-          value={controls.pixelErrorThreshold}
-          min={0.1}
-          max={3.0}
-          step={0.05}
-          onChange={(v) => setControl('pixelErrorThreshold', v)}
-          format={(v) => v.toFixed(2)}
+          label="Render density (px)"
+          title="On-screen spacing between drawn points within a node. Lower = denser. Thins what is drawn only: no extra streaming or GPU memory."
+          {...slide('renderDensityPx')}
+          min={0.5}
+          max={6}
+          step={0.1}
+          text={controls.renderDensityPx.toFixed(1)}
         />
+        <Checkbox
+          label="Limit point spacing"
+          title="Draw no more than about one point per this far, in the dataset's units: for scans that overlap."
+          {...check('limitSpacing')}
+        />
+        {controls.limitSpacing && (
+          <Slider
+            label="Least spacing"
+            {...slide('minPointSpacing')}
+            min={across / 50000}
+            max={across / 50}
+            logarithmic
+            text={significant(stats?.pointSpacing ?? controls.minPointSpacing, 4)}
+          />
+        )}
       </section>
 
       <section className="controls__section">
         <h2>Streaming</h2>
         <Slider
-          label="GPU budget"
-          value={controls.gpuMemoryBudgetMb}
+          label="GPU memory budget (MB)"
+          {...slide('gpuMemoryBudgetMb')}
           min={64}
           max={2048}
-          step={64}
-          onChange={(v) => setControl('gpuMemoryBudgetMb', v)}
-          format={(v) => `${v} MB`}
+          step={32}
+          text={`${controls.gpuMemoryBudgetMb}`}
         />
         <Slider
-          label="Memory budget"
+          label="CPU memory budget (MB)"
           title="Total CPU (wasm-heap) budget for streaming: read cache + decode backlog + virtual residents. Note: once the heap-pressure brake has latched (see Stats), raising this needs a page reload — the wasm heap never shrinks."
-          value={controls.memoryBudgetMb}
+          {...slide('memoryBudgetMb')}
           min={128}
           max={1024}
           step={64}
-          onChange={(v) => setControl('memoryBudgetMb', v)}
-          format={(v) => `${v} MB`}
+          text={`${controls.memoryBudgetMb}`}
         />
         <Slider
-          label="Upload / frame"
+          label="Upload per frame (MB)"
           title="Per-frame GPU upload budget. Higher = refinement converges faster after a camera move (matters most on slow networks)."
-          value={controls.uploadBudgetMb}
+          {...slide('uploadBudgetMb')}
           min={1}
           max={64}
           step={1}
-          onChange={(v) => setControl('uploadBudgetMb', v)}
-          format={(v) => `${v} MB`}
+          text={`${controls.uploadBudgetMb}`}
         />
         <Slider
           label="Max in-flight IO"
           title="Maximum concurrent tile requests. Higher = faster convergence on high-latency (S3) connections."
-          value={controls.maxInFlightIo}
+          {...slide('maxInFlightIo')}
           min={8}
           max={256}
           step={8}
-          onChange={(v) => setControl('maxInFlightIo', v)}
-          format={(v) => `${v}`}
+          text={`${controls.maxInFlightIo}`}
         />
       </section>
 
       <section className="controls__section">
         <h2>Scene</h2>
-        <label
-          className="ctl ctl--check"
+        <Checkbox
+          label="Virtual subnodes"
           title="Render-time balanced LOD for sparse 'spanning' leaves (near+far in one octree node). Off = those leaves fall back to their full-resolution monolith. Toggle to A/B compare on one view."
-        >
-          <input
-            type="checkbox"
-            checked={controls.enableVirtualSubtrees}
-            onChange={(e) => setControl('enableVirtualSubtrees', e.currentTarget.checked)}
-          />
-          <span>Virtual subnodes (spanning-leaf LOD)</span>
-        </label>
-        <label className="ctl ctl--check">
-          <input
-            type="checkbox"
-            checked={controls.showBoundingBoxes}
-            onChange={(e) => setControl('showBoundingBoxes', e.currentTarget.checked)}
-          />
-          <span>Show node bounding boxes</span>
-        </label>
+          {...check('enableVirtualSubtrees')}
+        />
+        <Checkbox label="Show bounding boxes" {...check('showBoundingBoxes')} />
+        <Checkbox
+          label="Debug transitions"
+          title="Log level-of-detail transitions to the browser console."
+          {...check('debugTransitions')}
+        />
       </section>
 
       <section className="controls__section">
         <h2>Stats</h2>
-        <div className="ctl__stat">
-          <span>Points</span>
-          <b>{pointsRendered.toLocaleString()}</b>
-        </div>
+        <Stat label="Points rendered">{renderer.pointsRendered.toLocaleString()}</Stat>
         {aabb && (
           <div className="ctl__stat ctl__stat--bounds">
             <span>Bounds</span>
             <b>
-              {fmtVec(aabb.min)} → {fmtVec(aabb.max)}
+              {fmtVec(aabb.min)} to {fmtVec(aabb.max)}
             </b>
           </div>
         )}
-        {vstats && (
+        {stats && (
           <>
-            <div className="ctl__stat">
-              <span>Promoted leaves</span>
-              <b>{vstats.promoted.toLocaleString()}</b>
-            </div>
-            <div className="ctl__stat">
-              <span>Virtual nodes drawn</span>
-              <b>{vstats.nodesDrawn.toLocaleString()}</b>
-            </div>
-            <div className="ctl__stat">
-              <span>Virtual GPU</span>
-              <b>{fmtMb(vstats.gpuBytes)}</b>
-            </div>
-            <div className="ctl__stat">
-              <span>Resident CPU</span>
-              <b>{fmtMb(vstats.residentCpuBytes)}</b>
-            </div>
-          </>
-        )}
-        {mstats && (
-          <>
-            {mstats.heapMax > 0 && (
-              <div className="ctl__stat" title="Current wasm heap vs its link-time ceiling. The heap never shrinks within a page load.">
-                <span>Heap</span>
-                <b>
-                  {fmtMb(mstats.heapBytes)} / {fmtMb(mstats.heapMax)}
-                </b>
-              </div>
+            <Stat label="Promoted leaves">{stats.virtual.promoted.toLocaleString()}</Stat>
+            <Stat label="Virtual nodes drawn">{stats.virtual.nodesDrawn.toLocaleString()}</Stat>
+            <Stat label="Virtual GPU">{fmtMb(stats.virtual.gpuBytes)}</Stat>
+            <Stat label="Resident CPU">{fmtMb(stats.virtual.residentCpuBytes)}</Stat>
+            <Stat label="Backlog" title="Estimated CPU bytes held by in-flight + decoded-awaiting-upload nodes last frame.">
+              {fmtMb(stats.memory.backlogBytes)}
+            </Stat>
+            <Stat label="Read cache" title="Compressed read-cache occupancy.">
+              {fmtMb(stats.memory.readCacheBytes)}
+            </Stat>
+            {stats.memory.heapMax > 0 && (
+              <Stat label="Heap" title="Current wasm heap vs its link-time ceiling. The heap never shrinks within a page load.">
+                {fmtMb(stats.memory.heapBytes)} / {fmtMb(stats.memory.heapMax)}
+              </Stat>
             )}
-            <div className="ctl__stat" title="Estimated CPU bytes held by in-flight + decoded-awaiting-upload nodes last frame.">
-              <span>Backlog</span>
-              <b>{fmtMb(mstats.backlogBytes)}</b>
-            </div>
-            <div className="ctl__stat" title="Compressed read-cache occupancy.">
-              <span>Read cache</span>
-              <b>{fmtMb(mstats.readCacheBytes)}</b>
-            </div>
-            {mstats.brakeLevel > 0 && (
-              <div className="ctl__stat" title="Heap-pressure brake: IO and cache caps are tightened to keep the heap under its ceiling. Latches until reload.">
-                <span>Brake</span>
-                <b>{mstats.brakeLevel >= 2 ? 'critical' : 'high'}</b>
-              </div>
+            {stats.memory.brakeLevel > 0 && (
+              <Stat
+                label="Brake"
+                title="Heap-pressure brake: IO and cache caps are tightened to keep the heap under its ceiling. Latches until reload."
+              >
+                {stats.memory.brakeLevel >= 2 ? 'critical' : 'high'}
+              </Stat>
             )}
           </>
         )}
+        <Checkbox label="Frame timings" checked={showTimings} onChange={setShowTimings} />
+        {showTimings && stats && <pre className="controls__timings">{timingLines(stats.timings, controls.debugTransitions)}</pre>}
       </section>
     </div>
   );

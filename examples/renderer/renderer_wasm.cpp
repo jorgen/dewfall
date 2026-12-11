@@ -13,6 +13,7 @@
 #include <emscripten/html5_webgl.h>
 
 #include "gl_renderer.h"
+#include "view_camera.h"
 
 #include <dew/render/aabb.h>
 #include <dew/render/camera.h>
@@ -32,7 +33,9 @@
 #include <cmath>
 #include <cstring>
 #include <memory>
+#include <optional>
 #include <string>
+#include <utility>
 
 using namespace emscripten;
 
@@ -83,7 +86,7 @@ public:
       dew_converter_data_source_destroy(_cds);
       _cds = nullptr;
     }
-    // renderer/camera/arcball are owned by the render library; gl_renderer holds only non-owning refs.
+    // renderer/camera are owned by the render library; gl_renderer holds only non-owning refs.
     if (_gl_ctx)
     {
       emscripten_webgl_destroy_context(_gl_ctx);
@@ -108,39 +111,44 @@ public:
     if (w != _width || h != _height)
       apply_size(w, h);
     vio::wasm::pump();
+    if (const auto area = std::exchange(_orbit_area, std::nullopt); area && _render_points)
+      _view->orbit_points_in(*area, *_gl);
     update_overlays();
     _gl->draw(static_cast<clear>(int(clear::color) | int(clear::depth)), _width, _height);
+    if (_show_plane)
+      _view->draw_plane(*_gl);
     // Rendering is dirty-driven: re-arm the next frame while a fade (node crossfade or LOD fade-in) is still
     // in progress, so it keeps animating with no camera input or IO in flight. Goes idle when animation ends.
-    if (_cds && dew_converter_data_source_is_animating(_cds))
+    if (_cds && _render_points && dew_converter_data_source_is_animating(_cds))
       mark_dirty();
+    ++_frames;
   }
 
   // Semantic camera ops. Inputs are normalized deltas (React divides pixel movement by canvas size); the
   // arcball owns the actual math. Each marks the frame dirty so JS schedules a redraw.
   void cameraRotate(float ndx, float ndy)
   {
-    dew_arcball_rotate(_arcball, ndx, ndy, 0.0f);
+    _view->rotate(ndx, ndy);
     mark_dirty();
   }
   void cameraRoll(float nd)
   {
-    dew_arcball_rotate(_arcball, 0.0f, 0.0f, nd);
+    _view->roll(nd);
     mark_dirty();
   }
   void cameraPan(float ndx, float ndy)
   {
-    dew_arcball_pan(_arcball, ndx, ndy);
+    _view->pan(ndx, ndy);
     mark_dirty();
   }
   void cameraDolly(float nd)
   {
-    dew_arcball_dolly(_arcball, nd);
+    _view->dolly(nd);
     mark_dirty();
   }
   void cameraZoom(float nz)
   {
-    dew_arcball_zoom(_arcball, nz);
+    _view->zoom(nz);
     mark_dirty();
   }
 
@@ -170,8 +178,8 @@ public:
     val mx = val::array();
     for (int i = 0; i < 3; ++i)
     {
-      mn.set(i, _aabb_min[i]);
-      mx.set(i, _aabb_max[i]);
+      mn.set(i, _view->aabb().min[i]);
+      mx.set(i, _view->aabb().max[i]);
     }
     val out = val::object();
     out.set("min", mn);
@@ -181,7 +189,7 @@ public:
 
   double getPointsRendered()
   {
-    return double(dew_converter_data_source_get_points_rendered(_cds));
+    return _render_points ? double(dew_converter_data_source_get_points_rendered(_cds)) : 0.0;
   }
 
   // --- appearance (gl_renderer public fields) ---
@@ -301,6 +309,68 @@ public:
     return double(d);
   }
 
+  void setRenderPoints(bool show)
+  {
+    if (show == _render_points)
+      return;
+    _render_points = show;
+    if (show)
+      dew_renderer_add_data_source(_renderer, dew_converter_data_source_get(_cds));
+    else
+      dew_renderer_remove_data_source(_renderer, dew_converter_data_source_get(_cds));
+    mark_dirty();
+  }
+  void setMinPointSpacing(double spacing)
+  {
+    dew_converter_data_source_set_min_point_spacing(_cds, spacing);
+    mark_dirty();
+  }
+  double getMinPointSpacing()
+  {
+    return dew_converter_data_source_get_min_point_spacing(_cds);
+  }
+  void setDebugTransitions(bool on)
+  {
+    dew_converter_data_source_set_debug_transitions(_cds, on ? 1 : 0);
+    mark_dirty();
+  }
+  val getFrameTimings()
+  {
+    if (const double now = emscripten_get_now(); now - _counted_from >= 1000.0)
+    {
+      _frames_per_second = std::lround(_frames * 1000.0 / (now - _counted_from));
+      _frames = 0;
+      _counted_from = now;
+    }
+    double tree_walk = 0, reconciliation = 0, upload = 0, refine = 0, frontier = 0, draw = 0, eviction = 0, total = 0;
+    int registry_nodes = 0, active_set = 0, nodes_drawn = 0, transitioning = 0, evicted = 0, reconcile_destroyed = 0;
+    int walker_nodes = 0, trees_pending = 0, io_in_flight = 0;
+    uint64_t walker_points = 0;
+    dew_converter_data_source_get_frame_timings(_cds, &tree_walk, &reconciliation, &upload, &refine, &frontier, &draw, &eviction, &total, &registry_nodes, &active_set, &nodes_drawn, &transitioning,
+                                                &evicted, &reconcile_destroyed, &walker_nodes, &walker_points, &trees_pending, &io_in_flight);
+    val out = val::object();
+    out.set("framesPerSecond", double(_frames_per_second));
+    out.set("total", total);
+    out.set("treeWalk", tree_walk);
+    out.set("reconciliation", reconciliation);
+    out.set("upload", upload);
+    out.set("refine", refine);
+    out.set("frontier", frontier);
+    out.set("draw", draw);
+    out.set("eviction", eviction);
+    out.set("walkerNodes", walker_nodes);
+    out.set("walkerPoints", double(walker_points));
+    out.set("treesPending", trees_pending);
+    out.set("registryNodes", registry_nodes);
+    out.set("activeSet", active_set);
+    out.set("nodesDrawn", nodes_drawn);
+    out.set("ioInFlight", io_in_flight);
+    out.set("transitioning", transitioning);
+    out.set("evicted", evicted);
+    out.set("reconcileDestroyed", reconcile_destroyed);
+    return out;
+  }
+
   // --- scene overlays ---
   void setShowBoundingBoxes(bool show)
   {
@@ -312,14 +382,60 @@ public:
   // Pan within the dataset's ground plane (the desktop app's ctrl+right-drag gesture).
   void cameraPanGround(float ndx, float ndy)
   {
-    dew_arcball_pan_ground(_arcball, ndx, ndy);
+    _view->pan_ground(ndx, ndy);
     mark_dirty();
   }
-  // Restore the initial fitted view (the arcball was created at the AABB-fit camera, so reset returns to it).
+  // Restore the fitted view, along the up axis in use.
   void resetView()
   {
-    dew_arcball_reset(_arcball);
+    _view->reset();
     mark_dirty();
+  }
+  void cameraWalk(int right, int up, int back)
+  {
+    _view->walk(right, up, back);
+    mark_dirty();
+  }
+  void setOrbiting(bool orbiting)
+  {
+    _view->set_orbiting(orbiting);
+    mark_dirty();
+  }
+  void setUpAxis(int axis)
+  {
+    _view->set_up_axis(axis);
+    dew_environment_data_source_set_up_axis(_environment, _view->up().data());
+    dew_environment_data_source_set_ground_z(_environment, _view->ground());
+    mark_dirty();
+  }
+  void setShowPlane(bool show)
+  {
+    _show_plane = show;
+    mark_dirty();
+  }
+  void orbitArea(double left, double top, double right, double bottom)
+  {
+    _orbit_area = area_t{left, top, right, bottom};
+    mark_dirty();
+  }
+  void levelPlane()
+  {
+    _view->level();
+    mark_dirty();
+  }
+  void flipPlane()
+  {
+    _view->flip();
+    mark_dirty();
+  }
+  val getOrbitPlane()
+  {
+    val out = val::object();
+    out.set("tilt", _view->tilt());
+    out.set("error", _view->orbit_error());
+    out.set("points", _view->fitted() ? double(_view->fitted()->used) : 0.0);
+    out.set("spread", _view->fitted() ? _view->fitted()->spread : 0.0);
+    return out;
   }
 
 private:
@@ -342,7 +458,7 @@ private:
   {
     _width = w;
     _height = h;
-    dew_camera_set_perspective(_camera, 45.0, double(w), double(h), 0.1, 100000.0);
+    _view->set_viewport(w, h);
     dew_converter_data_source_set_viewport(_cds, w, h);
   }
 
@@ -350,24 +466,19 @@ private:
   // orbit center, and lower the ground plane as deeper geometry streams in.
   void update_overlays()
   {
-    if (_arcball)
+    if (auto center = _view->orbit_center())
     {
-      double c[3];
-      dew_arcball_get_center(_arcball, c);
       if (_axis_gizmo)
-        dew_axis_gizmo_data_source_set_center(_axis_gizmo, c);
+        dew_axis_gizmo_data_source_set_center(_axis_gizmo, center->data());
       if (_origin_anchor)
-        dew_origin_anchor_data_source_set_center(_origin_anchor, c);
+        dew_origin_anchor_data_source_set_center(_origin_anchor, center->data());
     }
     if (_environment && _cds)
     {
       double tmin[3], tmax[3];
       dew_converter_data_source_get_tight_aabb(_cds, tmin, tmax);
-      if (tmin[2] < _ground_z)
-      {
-        _ground_z = tmin[2];
-        dew_environment_data_source_set_ground_z(_environment, _ground_z);
-      }
+      if (_view->lower_ground(tmin, tmax))
+        dew_environment_data_source_set_ground_z(_environment, _view->ground());
     }
   }
 
@@ -384,13 +495,18 @@ private:
   dew_camera_t *_camera = nullptr;
   std::unique_ptr<gl_renderer> _gl;
   dew_converter_data_source_t *_cds = nullptr;
-  dew_arcball_t *_arcball = nullptr;
+  std::optional<view_camera_t> _view;
   // Scene overlays ported from the desktop example: procedural sky + ground grid, corner axis gizmo, and a
   // small origin anchor at the orbit center.
   dew_environment_data_source_t *_environment = nullptr;
   dew_axis_gizmo_data_source_t *_axis_gizmo = nullptr;
   dew_origin_anchor_data_source_t *_origin_anchor = nullptr;
-  double _ground_z = 0.0;
+  bool _render_points = true;
+  bool _show_plane = false;
+  std::optional<area_t> _orbit_area;
+  int _frames = 0;
+  long _frames_per_second = 0;
+  double _counted_from = emscripten_get_now();
   int _width = 0;
   int _height = 0;
   val _request_update = val::undefined();
@@ -441,6 +557,7 @@ renderer_wasm_t *create_renderer(std::string canvas_selector, std::string url, s
   //    the (Asyncify) busy-yield in request_root -- this call suspends until the root tree is loaded.
   r->_renderer = dew_renderer_create();
   r->_camera = dew_camera_create();
+  r->_view.emplace(r->_camera);
   r->_gl = std::make_unique<gl_renderer>(r->_renderer, r->_camera);
 
   dew_error_t err{};
@@ -464,10 +581,13 @@ renderer_wasm_t *create_renderer(std::string canvas_selector, std::string url, s
   //    emits them in the order they were added, with no sorting), and the environment paints a full-screen
   //    sky + ground grid with depth-test OFF -- so it MUST be added before the point cloud or it would paint
   //    over it. Mirror the desktop example: environment first, then the points.
-  const double extent[3] = {r->_aabb_max[0] - r->_aabb_min[0], r->_aabb_max[1] - r->_aabb_min[1], r->_aabb_max[2] - r->_aabb_min[2]};
-  r->_ground_z = r->_aabb_min[2];
-  const double grid_size = std::max(extent[0], extent[1]) / 10.0;
-  r->_environment = dew_environment_data_source_create(r->_renderer, r->_ground_z, grid_size);
+  const int w0 = 1, h0 = 1; // real size arrives with the first frame() call
+  r->apply_size(w0, h0);
+  dew_aabb_t aabb;
+  std::memcpy(aabb.min, r->_aabb_min, 3 * sizeof(double));
+  std::memcpy(aabb.max, r->_aabb_max, 3 * sizeof(double));
+  r->_view->show(aabb, k_default_up_axis);
+  r->_environment = dew_environment_data_source_create(r->_renderer, r->_view->ground(), r->_view->grid_size());
   dew_renderer_add_data_source(r->_renderer, dew_environment_data_source_get(r->_environment));
 
   dew_renderer_add_data_source(r->_renderer, dew_converter_data_source_get(r->_cds));
@@ -477,26 +597,13 @@ renderer_wasm_t *create_renderer(std::string canvas_selector, std::string url, s
   // so its lines (drawn with depth-test off) paint on top of them. Mirrors the desktop example.
   dew_renderer_add_data_source(r->_renderer, dew_converter_data_source_get_bbox_data_source(r->_cds));
 
-  // 6. Perspective + arcball. Default to a Z-up dataset viewed from -Y (matches the desktop example).
-  const int w0 = 1, h0 = 1; // real size arrives with the first frame() call
-  r->apply_size(w0, h0);
-  dew_aabb_t aabb;
-  std::memcpy(aabb.min, r->_aabb_min, 3 * sizeof(double));
-  std::memcpy(aabb.max, r->_aabb_max, 3 * sizeof(double));
-  const double dir[3] = {0.0, -1.0, 0.0};
-  const double up[3] = {0.0, 0.0, 1.0};
-  dew_camera_look_at_aabb(r->_camera, &aabb, dir, up);
-  const double center[3] = {(r->_aabb_min[0] + r->_aabb_max[0]) * 0.5, (r->_aabb_min[1] + r->_aabb_max[1]) * 0.5, (r->_aabb_min[2] + r->_aabb_max[2]) * 0.5};
-  r->_arcball = dew_arcball_create(r->_camera, center);
-  dew_arcball_set_up_axis(r->_arcball, up);
-
-  // 7. Orbit-center overlays: the corner XYZ axis gizmo + a small origin anchor, sized to ~5% of the AABB
+  // 6. Orbit-center overlays: the corner XYZ axis gizmo + a small origin anchor, sized to ~5% of the AABB
   //    diagonal (scale-appropriate for arbitrary datasets). update_overlays() keeps them on the orbit center.
-  const double diag = std::sqrt(extent[0] * extent[0] + extent[1] * extent[1] + extent[2] * extent[2]);
-  const double overlay_size = diag * 0.05;
-  r->_axis_gizmo = dew_axis_gizmo_data_source_create(r->_renderer, center, overlay_size);
+  const vec3d_t center = middle(r->_view->aabb());
+  const double overlay_size = diagonal(r->_view->aabb()) * 0.05;
+  r->_axis_gizmo = dew_axis_gizmo_data_source_create(r->_renderer, center.data(), overlay_size);
   dew_renderer_add_data_source(r->_renderer, dew_axis_gizmo_data_source_get(r->_axis_gizmo));
-  r->_origin_anchor = dew_origin_anchor_data_source_create(r->_renderer, center, overlay_size);
+  r->_origin_anchor = dew_origin_anchor_data_source_create(r->_renderer, center.data(), overlay_size);
   dew_renderer_add_data_source(r->_renderer, dew_origin_anchor_data_source_get(r->_origin_anchor));
 
   return r;
@@ -514,6 +621,19 @@ EMSCRIPTEN_BINDINGS(dew_render)
     .function("cameraZoom", &renderer_wasm_t::cameraZoom)
     .function("cameraPanGround", &renderer_wasm_t::cameraPanGround)
     .function("resetView", &renderer_wasm_t::resetView)
+    .function("cameraWalk", &renderer_wasm_t::cameraWalk)
+    .function("setOrbiting", &renderer_wasm_t::setOrbiting)
+    .function("setUpAxis", &renderer_wasm_t::setUpAxis)
+    .function("setShowPlane", &renderer_wasm_t::setShowPlane)
+    .function("orbitArea", &renderer_wasm_t::orbitArea)
+    .function("levelPlane", &renderer_wasm_t::levelPlane)
+    .function("flipPlane", &renderer_wasm_t::flipPlane)
+    .function("getOrbitPlane", &renderer_wasm_t::getOrbitPlane)
+    .function("setRenderPoints", &renderer_wasm_t::setRenderPoints)
+    .function("setMinPointSpacing", &renderer_wasm_t::setMinPointSpacing)
+    .function("getMinPointSpacing", &renderer_wasm_t::getMinPointSpacing)
+    .function("setDebugTransitions", &renderer_wasm_t::setDebugTransitions)
+    .function("getFrameTimings", &renderer_wasm_t::getFrameTimings)
     .function("setAttribute", &renderer_wasm_t::setAttribute)
     .function("getAttributeNames", &renderer_wasm_t::getAttributeNames)
     .function("getAabb", &renderer_wasm_t::getAabb)
