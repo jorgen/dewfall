@@ -184,6 +184,10 @@ public:
   //  dew_arcball_reset goes back to stays the same.
   void set_plane(const std::array<double, 3> & center, const std::array<double, 3> & up) const;
 
+  //  Turn the plane the camera orbits in over: its normal points the other way, and the eye moves to its mirror image
+  //  through the plane, to look at the same center from the other side.
+  void flip_plane() const;
+
   std::array<double, 3> get_up_axis() const;
 
   std::array<double, 3> get_center() const;
@@ -380,6 +384,11 @@ inline void arcball_t::set_up_axis(const std::array<double, 3> & up) const
 inline void arcball_t::set_plane(const std::array<double, 3> & center, const std::array<double, 3> & up) const
 {
   dew_arcball_set_plane(_handle, center.data(), up.data());
+}
+
+inline void arcball_t::flip_plane() const
+{
+  dew_arcball_flip_plane(_handle);
 }
 
 inline std::array<double, 3> arcball_t::get_up_axis() const

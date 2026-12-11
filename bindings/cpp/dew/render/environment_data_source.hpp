@@ -81,7 +81,12 @@ public:
 
   dew_data_source_t get() const;
 
+  //  Where the ground is: `ground_z` is its height along the up axis, which is +z unless set otherwise.
   void set_ground_z(double ground_z) const;
+
+  //  The direction the sky is in, for a dataset whose up is not +z. The ground stays at the height set last, now
+  //  measured along this axis. A direction of no length is ignored.
+  void set_up_axis(const std::array<double, 3> & up) const;
 
 private:
   dew_environment_data_source_t *_handle = nullptr;
@@ -109,6 +114,11 @@ inline dew_data_source_t environment_data_source_t::get() const
 inline void environment_data_source_t::set_ground_z(double ground_z) const
 {
   dew_environment_data_source_set_ground_z(_handle, ground_z);
+}
+
+inline void environment_data_source_t::set_up_axis(const std::array<double, 3> & up) const
+{
+  dew_environment_data_source_set_up_axis(_handle, up.data());
 }
 
 } // namespace dewpp

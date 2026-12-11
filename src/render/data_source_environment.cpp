@@ -20,12 +20,15 @@
 
 #include "renderer.hpp"
 
+#include <cmath>
+
 using namespace dew::render;
 
 dew_environment_data_source_t::dew_environment_data_source_t(callback_manager_t &a_callbacks, double ground_z, double grid_size)
   : callbacks(a_callbacks)
   , ground_z_d(ground_z)
   , grid_size_d(grid_size)
+  , to_z_up(1.0)
   , inverse_vp(1)
   , camera_pos(0)
   , params(float(grid_size), 0.0f, 0.0f, 0.0f)
@@ -54,11 +57,11 @@ void dew_environment_data_source_t::add_to_frame(const frame_camera_cpp_t &camer
   // direction = (inv_vp_rel * clip_pos).xyz / w  -- gives ray direction directly.
   glm::dmat4 view_no_trans = camera.view;
   view_no_trans[3] = glm::dvec4(0, 0, 0, 1);
-  inverse_vp = glm::mat4(glm::inverse(camera.projection * view_no_trans));
+  inverse_vp = glm::mat4(glm::dmat4(to_z_up) * glm::inverse(camera.projection * view_no_trans));
   callbacks.do_modify_buffer(inverse_vp_buffer, 0, int(sizeof(inverse_vp)), &inverse_vp);
 
-  // Camera pos: xy = position mod grid_size (small, precise in float32), z = height above ground
-  glm::dvec3 eye = glm::dvec3(camera.inverse_view[3]);
+  // Camera pos, in the frame where up is +z: xy = position mod grid_size (small, precise in float32), z = height above ground
+  glm::dvec3 eye = to_z_up * glm::dvec3(camera.inverse_view[3]);
   camera_pos = glm::vec3(float(fmod(eye.x, grid_size_d)), float(fmod(eye.y, grid_size_d)), float(eye.z - ground_z_d));
   callbacks.do_modify_buffer(camera_pos_buffer, 0, sizeof(camera_pos), &camera_pos);
 
@@ -99,4 +102,16 @@ struct dew_data_source_t dew_environment_data_source_get(struct dew_environment_
 void dew_environment_data_source_set_ground_z(struct dew_environment_data_source_t *env, double ground_z)
 {
   env->ground_z_d = ground_z;
+}
+
+void dew_environment_data_source_set_up_axis(struct dew_environment_data_source_t *env, const double up[3])
+{
+  const glm::dvec3 axis = glm::make_vec3(up);
+  if (!(glm::length(axis) > 0.0))
+    return;
+  const glm::dvec3 z = glm::normalize(axis);
+  const glm::dvec3 reference = std::abs(z.z) < 0.9 ? glm::dvec3(0, 0, 1) : glm::dvec3(1, 0, 0);
+  const glm::dvec3 x = glm::normalize(glm::cross(reference, z));
+  const glm::dvec3 y = glm::cross(z, x);
+  env->to_z_up = glm::transpose(glm::dmat3(x, y, z));
 }

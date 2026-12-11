@@ -261,6 +261,34 @@ TEST_CASE("arcball set plane seen straight on does not spin the picture")
     CHECK(glm::length(cam->view[column] - before[column]) < 1e-9);
 }
 
+TEST_CASE("arcball flip plane looks at the plane from the other side")
+{
+  unique_camera cam(dew_camera_create());
+  const glm::dvec3 from = {3, -6, 4};
+  const glm::dvec3 middle = {1, 2, 0.5};
+  const double z_up[3] = {0, 0, 1};
+  dew_camera_look_at(cam.get(), glm::value_ptr(from), glm::value_ptr(middle), z_up);
+  unique_arcball arc(dew_arcball_create(cam.get(), glm::value_ptr(middle)));
+  const glm::dvec3 normal = glm::normalize(glm::dvec3(0.2, -0.1, 1.0));
+  dew_arcball_set_plane(arc.get(), glm::value_ptr(middle), glm::value_ptr(normal));
+
+  dew_arcball_flip_plane(arc.get());
+
+  glm::dvec3 eye;
+  dew_camera_get_eye(cam.get(), glm::value_ptr(eye));
+  glm::dvec3 up;
+  dew_arcball_get_up_axis(arc.get(), glm::value_ptr(up));
+  const glm::dvec3 mirrored = from - 2.0 * glm::dot(from - middle, normal) * normal;
+  CHECK(glm::length(eye - mirrored) < 1e-6);
+  CHECK(glm::length(up + normal) < 1e-9);
+  CHECK(glm::length(glm::dvec3(cam->view * glm::dvec4(middle, 1.0)) - glm::dvec3(0, 0, -glm::length(from - middle))) < 1e-6);
+  CHECK((glm::dmat3(cam->view) * up).y > 0.0);
+
+  dew_arcball_flip_plane(arc.get());
+  dew_camera_get_eye(cam.get(), glm::value_ptr(eye));
+  CHECK(glm::length(eye - from) < 1e-6);
+}
+
 TEST_CASE("arcball reset restores the initial fitted view")
 {
   unique_camera cam(dew_camera_create());

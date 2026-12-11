@@ -351,6 +351,18 @@ void dew_arcball_set_plane(struct dew_arcball_t *arcball, const double center[3]
   arcball_update_view(arcball);
 }
 
+void dew_arcball_flip_plane(struct dew_arcball_t *arcball)
+{
+  const glm::dmat4 world = glm::inverse(arcball->camera->view);
+  const glm::dvec3 normal = arcball->up;
+  const auto mirrored = [&normal](const glm::dvec3 &v) { return v - 2.0 * glm::dot(v, normal) * normal; };
+  const glm::dvec3 center = arcball->center;
+  const glm::dvec3 eye = center + mirrored(glm::dvec3(world[3]) - center);
+  arcball->camera->view = glm::lookAt(eye, center, mirrored(glm::dvec3(world[1])));
+  const glm::dvec3 flipped = -normal;
+  dew_arcball_set_plane(arcball, glm::value_ptr(center), glm::value_ptr(flipped));
+}
+
 void dew_arcball_get_up_axis(struct dew_arcball_t *arcball, double up[3])
 {
   memcpy(up, glm::value_ptr(arcball->up), 3 * sizeof(double));

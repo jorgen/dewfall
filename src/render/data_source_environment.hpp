@@ -33,6 +33,7 @@ struct dew_environment_data_source_t : public dew::render::data_source_cpp_t
 
   double ground_z_d;
   double grid_size_d;
+  glm::dmat3 to_z_up;
 
   dew_buffer_t inverse_vp_buffer;
   glm::mat4 inverse_vp;

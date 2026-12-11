@@ -29,7 +29,11 @@ struct dew_environment_data_source_t;
 DEW_RENDER_EXPORT struct dew_environment_data_source_t *dew_environment_data_source_create(struct dew_renderer_t *renderer, double ground_z, double grid_size);
 DEW_RENDER_EXPORT void dew_environment_data_source_destroy(struct dew_environment_data_source_t *env);
 DEW_RENDER_EXPORT struct dew_data_source_t dew_environment_data_source_get(struct dew_environment_data_source_t *env);
+/* Where the ground is: `ground_z` is its height along the up axis, which is +z unless set otherwise. */
 DEW_RENDER_EXPORT void dew_environment_data_source_set_ground_z(struct dew_environment_data_source_t *env, double ground_z);
+/* The direction the sky is in, for a dataset whose up is not +z. The ground stays at the height set last, now
+ * measured along this axis. A direction of no length is ignored. */
+DEW_RENDER_EXPORT void dew_environment_data_source_set_up_axis(struct dew_environment_data_source_t *env, const double up[3]);
 
 #ifdef __cplusplus
 }
