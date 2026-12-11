@@ -19,6 +19,19 @@ export interface Aabb {
   max: [number, number, number];
 }
 
+export type Vec3 = [number, number, number];
+
+/**
+ * Where the camera is and what it looks at. Orbiting, `target` is the center it orbits and `up` the normal of
+ * the plane it orbits in; in FPS, `target` is a point straight ahead and `up` is up on the screen.
+ */
+export interface CameraView {
+  orbiting: boolean;
+  eye: Vec3;
+  target: Vec3;
+  up: Vec3;
+}
+
 /** One WebGL2 renderer bound to a canvas + dataset. Mirrors the embind `Renderer` class. */
 /** Wasm heap + memory-budget telemetry (see Renderer.getMemoryStats). */
 export interface MemoryStats {
@@ -91,6 +104,9 @@ export interface Renderer {
   cameraWalk(right: number, up: number, back: number): void;
   /** Orbit a point, or look around from where the camera stands (FPS). */
   setOrbiting(orbiting: boolean): void;
+  getView(): CameraView;
+  /** The eye is not at the target, and up has a length and does not point along the line between them. */
+  setView(view: CameraView): void;
   /** Which way is up: an index into +X, -X, +Y, -Y, +Z, -Z. Fits the view again. */
   setUpAxis(axis: number): void;
   /** Show the plane the camera orbits in. */

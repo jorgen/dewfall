@@ -48,6 +48,29 @@ only** since it puts credentials in the URL:
 http://localhost:5173/?url=s3://pointstest/synth&connection=endpoint%3Dhttp%3A%2F%2F127.0.0.1%3A9000%3Baccess_key_id%3Dminioadmin%3Bsecret_access_key%3Dminioadmin%3Bregion%3Dus-east-1%3Bpath_style%3Dtrue&autoconnect=1
 ```
 
+### A link to a view
+
+**Copy link**, beside **Reset view**, makes a link that opens the dataset as it is shown: the camera, the plane it
+orbits in, the up axis, and the settings under Appearance, Detail and Scene. It copies the link and shows it in a
+field. The memory and streaming budgets stay out of it, since they belong to the device.
+
+A connection string that holds keys (`access_key_id`, `secret_access_key`, `session_token`) is left out of the link,
+and the link then opens without connecting, so that whoever gets it can enter their own.
+
+The link adds these to the query above:
+
+| Parameter | Meaning |
+| --- | --- |
+| `mode` | `orbit` or `fps` |
+| `axis` | the up axis, counted from 0 in the order of the list: `+X`, `-X`, `+Y`, `-Y`, `+Z`, `-Z` |
+| `eye`, `target`, `up` | three numbers each, in the dataset's units: where the camera is, the point it orbits (in FPS, a point straight ahead), and the normal of the plane it orbits in (in FPS, up on the screen) |
+| `plane`, `points`, `virtual`, `boxes` | `1` or `0`: Camera plane, Render points, Virtual subnodes, Show bounding boxes |
+| `attribute` | the attribute that colors the points |
+| `size`, `lod`, `threshold`, `density` | Point world size, LOD scale base, Screen fraction threshold, Render density |
+| `spacing` | Least spacing; Limit point spacing is on when it is there |
+
+A parameter that cannot be read is left out of the view and named above the controls.
+
 ## Controls
 
 The panel has the same view controls as the desktop viewer (`renderer_example`), under the same names.

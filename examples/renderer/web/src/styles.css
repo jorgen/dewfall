@@ -390,6 +390,18 @@ body {
   color: var(--error);
   font-size: 12px;
 }
+.controls__link {
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel-2);
+  color: var(--text);
+  font: 11px ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.controls__link:focus {
+  outline: none;
+  border-color: var(--accent);
+}
 .controls__timings {
   margin: 0;
   font: 12px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace;

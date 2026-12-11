@@ -1,6 +1,14 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import type { FrameTimings } from './dewRender';
-import { UP_AXES, diagonal, type Diagnostics, type RendererState, type ViewControls } from './usePointCloudRenderer';
+import type { Connection, FrameTimings } from './dewRender';
+import { viewLink } from './shareLink';
+import {
+  CONTROL_RANGES,
+  UP_AXES,
+  diagonal,
+  type Diagnostics,
+  type RendererState,
+  type ViewControls,
+} from './usePointCloudRenderer';
 
 function Slider({
   label,
@@ -102,8 +110,51 @@ function timingLines(t: FrameTimings, transitions: boolean): string {
   return rows.map(([name, value]) => `${`${name}:`.padEnd(17)}${value}`).join('\n');
 }
 
+function LinkToView({ renderer, connection }: { renderer: RendererState; connection: Connection }) {
+  const [made, setMade] = useState<{ url: string; copied: boolean; withoutConnection: boolean } | null>(null);
+  const make = async () => {
+    const camera = renderer.getView();
+    const page = window.location.origin + window.location.pathname;
+    const link = viewLink(page, connection, renderer.controls, renderer.activeAttribute, camera);
+    const copied = await navigator.clipboard?.writeText(link.url).then(
+      () => true,
+      () => false,
+    );
+    setMade({ ...link, copied: copied ?? false });
+  };
+  return (
+    <>
+      <div className="controls__buttons">
+        <button type="button" className="btn btn--ghost" onClick={renderer.resetView}>
+          Reset view
+        </button>
+        <button type="button" className="btn btn--ghost" title="A link that opens this dataset with this view and these settings." onClick={make}>
+          Copy link
+        </button>
+      </div>
+      {made && (
+        <>
+          <input
+            className="controls__link"
+            type="text"
+            readOnly
+            aria-label="Link to this view"
+            value={made.url}
+            onFocus={(e) => e.currentTarget.select()}
+          />
+          <p className="controls__hint">
+            {made.copied ? 'Copied the link to this view.' : 'The browser did not allow copying. Copy the link from the field.'}
+            {made.withoutConnection &&
+              ' The connection string holds keys, so the link leaves it out: whoever opens it enters their own.'}
+          </p>
+        </>
+      )}
+    </>
+  );
+}
+
 /** The live view controls, the same ones the desktop app has. Lives in the sidebar. */
-export function Controls({ renderer }: { renderer: RendererState }) {
+export function Controls({ renderer, connection }: { renderer: RendererState; connection: Connection }) {
   const { controls, setControl, getDiagnostics, picking, setPicking, aabb } = renderer;
   const [showTimings, setShowTimings] = useState(false);
   const [stats, setStats] = useState<Diagnostics | null>(null);
@@ -156,11 +207,7 @@ export function Controls({ renderer }: { renderer: RendererState }) {
             ))}
           </select>
         </label>
-        <div className="controls__buttons">
-          <button type="button" className="btn btn--ghost" onClick={renderer.resetView}>
-            Reset view
-          </button>
-        </div>
+        <LinkToView renderer={renderer} connection={connection} />
         {controls.orbiting && <Checkbox label="Camera plane" {...check('showPlane')} />}
         {controls.orbiting && controls.showPlane && (
           <>
@@ -218,8 +265,22 @@ export function Controls({ renderer }: { renderer: RendererState }) {
             ))}
           </select>
         </label>
-        <Slider label="Point world size" {...slide('pointSize')} min={0.0001} max={1} logarithmic text={controls.pointSize.toFixed(4)} />
-        <Slider label="LOD scale base" {...slide('lodScaleBase')} min={1} max={5} step={0.05} text={controls.lodScaleBase.toFixed(2)} />
+        <Slider
+          label="Point world size"
+          {...slide('pointSize')}
+          min={CONTROL_RANGES.pointSize[0]}
+          max={CONTROL_RANGES.pointSize[1]}
+          logarithmic
+          text={controls.pointSize.toFixed(4)}
+        />
+        <Slider
+          label="LOD scale base"
+          {...slide('lodScaleBase')}
+          min={CONTROL_RANGES.lodScaleBase[0]}
+          max={CONTROL_RANGES.lodScaleBase[1]}
+          step={0.05}
+          text={controls.lodScaleBase.toFixed(2)}
+        />
       </section>
 
       <section className="controls__section">
@@ -228,8 +289,8 @@ export function Controls({ renderer }: { renderer: RendererState }) {
           label="Screen fraction threshold"
           title="Which nodes stream in (how deep the octree is walked). Lower = finer detail, but more IO and GPU memory."
           {...slide('pixelErrorThreshold')}
-          min={0.01}
-          max={3}
+          min={CONTROL_RANGES.pixelErrorThreshold[0]}
+          max={CONTROL_RANGES.pixelErrorThreshold[1]}
           logarithmic
           text={controls.pixelErrorThreshold.toFixed(2)}
         />
@@ -237,8 +298,8 @@ export function Controls({ renderer }: { renderer: RendererState }) {
           label="Render density (px)"
           title="On-screen spacing between drawn points within a node. Lower = denser. Thins what is drawn only: no extra streaming or GPU memory."
           {...slide('renderDensityPx')}
-          min={0.5}
-          max={6}
+          min={CONTROL_RANGES.renderDensityPx[0]}
+          max={CONTROL_RANGES.renderDensityPx[1]}
           step={0.1}
           text={controls.renderDensityPx.toFixed(1)}
         />

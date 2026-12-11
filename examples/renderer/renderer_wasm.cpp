@@ -401,6 +401,35 @@ public:
     _view->set_orbiting(orbiting);
     mark_dirty();
   }
+  val getView()
+  {
+    const camera_view_t view = _view->view();
+    const auto triple = [](const vec3d_t &v)
+    {
+      val out = val::array();
+      for (const double n : v)
+        out.call<void>("push", n);
+      return out;
+    };
+    val out = val::object();
+    out.set("orbiting", view.orbiting);
+    out.set("eye", triple(view.eye));
+    out.set("target", triple(view.target));
+    out.set("up", triple(view.up));
+    return out;
+  }
+  void setView(val from)
+  {
+    const auto triple = [&from](const char *name)
+    {
+      vec3d_t out;
+      for (unsigned n = 0; n < 3; n++)
+        out[n] = from[name][n].as<double>();
+      return out;
+    };
+    _view->set_view({from["orbiting"].as<bool>(), triple("eye"), triple("target"), triple("up")});
+    mark_dirty();
+  }
   void setUpAxis(int axis)
   {
     _view->set_up_axis(axis);
@@ -623,6 +652,8 @@ EMSCRIPTEN_BINDINGS(dew_render)
     .function("resetView", &renderer_wasm_t::resetView)
     .function("cameraWalk", &renderer_wasm_t::cameraWalk)
     .function("setOrbiting", &renderer_wasm_t::setOrbiting)
+    .function("getView", &renderer_wasm_t::getView)
+    .function("setView", &renderer_wasm_t::setView)
     .function("setUpAxis", &renderer_wasm_t::setUpAxis)
     .function("setShowPlane", &renderer_wasm_t::setShowPlane)
     .function("orbitArea", &renderer_wasm_t::orbitArea)

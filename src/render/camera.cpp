@@ -351,6 +351,12 @@ void dew_arcball_set_plane(struct dew_arcball_t *arcball, const double center[3]
   arcball_update_view(arcball);
 }
 
+void dew_arcball_set_view(struct dew_arcball_t *arcball, const double eye[3], const double center[3], const double up[3])
+{
+  arcball->camera->view = glm::lookAt(glm::dvec3(glm::make_vec3(eye)), glm::dvec3(glm::make_vec3(center)), glm::dvec3(glm::make_vec3(up)));
+  dew_arcball_set_plane(arcball, center, up);
+}
+
 void dew_arcball_flip_plane(struct dew_arcball_t *arcball)
 {
   const glm::dmat4 world = glm::inverse(arcball->camera->view);

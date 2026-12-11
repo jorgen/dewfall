@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { ConnectForm, PUBLIC_CONNECTION, PUBLIC_DATASETS, buildConnection, type FormValues } from './ConnectForm';
 import { Controls } from './Controls';
 import { Viewer } from './Viewer';
+import { linkedView, type LinkedView } from './shareLink';
 import { usePointCloudRenderer } from './usePointCloudRenderer';
 import type { Connection } from './dewRender';
 
@@ -17,8 +18,14 @@ const DEFAULT_CONNECTION = PUBLIC_CONNECTION;
  * `connection` is the connection string (CLI grammar). Absent params fall back to the public demo dataset,
  * and the page auto-connects on open unless ?autoconnect=0 is passed. NOTE: passing secrets in the URL is
  * convenient for local testing only — never do it against a real/shared deployment.
+ * The remaining params are a view of that dataset, as "Copy link" writes them (see shareLink.ts).
  */
-function parseParams(): { initial: Partial<FormValues>; autoconnect: boolean } {
+function parseParams(): {
+  initial: Partial<FormValues>;
+  autoconnect: boolean;
+  linked: { url: string; view: LinkedView };
+  ignored: string[];
+} {
   const p = new URLSearchParams(window.location.search);
   const str = (k: string) => p.get(k) ?? undefined;
   const initial: Partial<FormValues> = {
@@ -28,11 +35,12 @@ function parseParams(): { initial: Partial<FormValues>; autoconnect: boolean } {
   // Auto-connect by default so the demo dataset loads on open; disable with ?autoconnect=0.
   const ac = p.get('autoconnect');
   const autoconnect = ac === null ? true : ['1', 'true'].includes(ac);
-  return { initial, autoconnect };
+  const { view, ignored } = linkedView(p);
+  return { initial, autoconnect, linked: { url: (initial.url ?? '').trim(), view }, ignored };
 }
 
 export function App() {
-  const { initial, autoconnect } = useMemo(parseParams, []);
+  const { initial, autoconnect, linked, ignored } = useMemo(parseParams, []);
   const [connection, setConnection] = useState<Connection | null>(null);
   const [busy, setBusy] = useState(false);
   // The panel starts open on a wide screen and collapsed on a phone, so the canvas gets full width.
@@ -40,7 +48,7 @@ export function App() {
 
   // The canvas + renderer lifecycle live here (not in Viewer) so the controls can sit in the sidebar.
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const renderer = usePointCloudRenderer(canvasRef, connection);
+  const renderer = usePointCloudRenderer(canvasRef, connection, linked);
 
   // Optional one-shot auto-connect from URL params / the demo default.
   useEffect(() => {
@@ -85,9 +93,11 @@ export function App() {
           onDisconnect={onDisconnect}
         />
 
-        {renderer.status === 'ready' && (
-          <Controls renderer={renderer} />
+        {ignored.length > 0 && (
+          <p className="connect__error">Not used from the link, because it could not be read: {ignored.join(', ')}.</p>
         )}
+
+        {renderer.status === 'ready' && connection && <Controls renderer={renderer} connection={connection} />}
 
         <footer className="sidebar__footer">
           Streams &amp; decodes an octree point cloud from S3, drawn on-demand in WebGL2.

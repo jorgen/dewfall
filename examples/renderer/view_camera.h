@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cassert>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
@@ -38,6 +39,14 @@ inline vec3d_t middle(const dew_aabb_t &aabb)
 {
   return {(aabb.min[0] + aabb.max[0]) * 0.5, (aabb.min[1] + aabb.max[1]) * 0.5, (aabb.min[2] + aabb.max[2]) * 0.5};
 }
+
+struct camera_view_t
+{
+  bool orbiting = true;
+  vec3d_t eye{};
+  vec3d_t target{};
+  vec3d_t up{};
+};
 
 class view_camera_t
 {
@@ -97,6 +106,44 @@ public:
     dew_camera_get_forward(_camera, forward);
     const double distance = diagonal(_aabb) * 0.5;
     orbit_around({eye[0] + forward[0] * distance, eye[1] + forward[1] * distance, eye[2] + forward[2] * distance});
+  }
+
+  [[nodiscard]] camera_view_t view() const
+  {
+    camera_view_t view;
+    view.orbiting = bool(_arcball);
+    dew_camera_get_eye(_camera, view.eye.data());
+    if (_arcball)
+    {
+      dew_arcball_get_center(_arcball.get(), view.target.data());
+      dew_arcball_get_up_axis(_arcball.get(), view.up.data());
+      return view;
+    }
+    double forward[3], eye_from_world[16];
+    dew_camera_get_forward(_camera, forward);
+    dew_camera_get_view_matrix(_camera, eye_from_world);
+    const double ahead = diagonal(_aabb) * 0.5;
+    for (size_t n = 0; n < 3; n++)
+    {
+      view.target[n] = view.eye[n] + forward[n] * ahead;
+      view.up[n] = eye_from_world[n * 4 + 1];
+    }
+    return view;
+  }
+
+  void set_view(const camera_view_t &view)
+  {
+    const vec3d_t ahead = {view.target[0] - view.eye[0], view.target[1] - view.eye[1], view.target[2] - view.eye[2]};
+    [[maybe_unused]] const vec3d_t across = {ahead[1] * view.up[2] - ahead[2] * view.up[1], ahead[2] * view.up[0] - ahead[0] * view.up[2], ahead[0] * view.up[1] - ahead[1] * view.up[0]};
+    assert(plane_fit_detail::dot(across, across) > 0.0 && "a view needs an eye away from its target and an up that is not along the line between them");
+    if (!view.orbiting)
+    {
+      dew_camera_look_at(_camera, view.eye.data(), view.target.data(), view.up.data());
+      look_around();
+      return;
+    }
+    orbit_around(view.target);
+    dew_arcball_set_view(_arcball.get(), view.eye.data(), view.target.data(), view.up.data());
   }
 
   void rotate(float dx, float dy)

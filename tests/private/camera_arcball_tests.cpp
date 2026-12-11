@@ -289,6 +289,57 @@ TEST_CASE("arcball flip plane looks at the plane from the other side")
   CHECK(glm::length(eye - from) < 1e-6);
 }
 
+TEST_CASE("arcball set view takes up an orbit from its eye, center and plane")
+{
+  const double z_up[3] = {0, 0, 1};
+  const double ups[][3] = {{0, 0, 1}, {0, -1, 0}, {0.3, -0.2, 0.9}, {-0.9, 0.5, 0.4}};
+  const float pitches[] = {0.0f, 0.2f, 0.45f, -0.45f};
+  for (const auto &up : ups)
+    for (const float pitch : pitches)
+    {
+      CAPTURE(up[0]);
+      CAPTURE(up[1]);
+      CAPTURE(up[2]);
+      CAPTURE(pitch);
+      unique_camera cam(dew_camera_create());
+      const double start_eye[3] = {12, -7, 5};
+      const double start_center[3] = {0, 0, 0};
+      dew_camera_look_at(cam.get(), start_eye, start_center, z_up);
+      unique_arcball arc(dew_arcball_create(cam.get(), start_center));
+      dew_arcball_set_up_axis(arc.get(), z_up);
+      const double middle[3] = {3, 4, 5};
+      dew_arcball_set_plane(arc.get(), middle, up);
+      dew_arcball_rotate(arc.get(), 0.3f, pitch, 0.0f);
+      dew_arcball_pan(arc.get(), 0.1f, -0.2f);
+      dew_arcball_zoom(arc.get(), 0.5f);
+
+      double eye[3], center[3], plane_up[3];
+      dew_camera_get_eye(cam.get(), eye);
+      dew_arcball_get_center(arc.get(), center);
+      dew_arcball_get_up_axis(arc.get(), plane_up);
+
+      unique_camera other_cam(dew_camera_create());
+      const double other_eye[3] = {-40, 3, 2};
+      const double other_center[3] = {9, 9, 9};
+      dew_camera_look_at(other_cam.get(), other_eye, other_center, z_up);
+      unique_arcball other(dew_arcball_create(other_cam.get(), other_center));
+      dew_arcball_set_up_axis(other.get(), z_up);
+
+      dew_arcball_set_view(other.get(), eye, center, plane_up);
+
+      for (int column = 0; column < 4; column++)
+        CHECK(glm::length(other_cam->view[column] - cam->view[column]) < 1e-9);
+
+      // It orbits on from there as the first one does.
+      dew_arcball_rotate(arc.get(), -0.1f, 0.05f, 0.0f);
+      dew_arcball_rotate(other.get(), -0.1f, 0.05f, 0.0f);
+      dew_arcball_pan_ground(arc.get(), 0.2f, 0.1f);
+      dew_arcball_pan_ground(other.get(), 0.2f, 0.1f);
+      for (int column = 0; column < 4; column++)
+        CHECK(glm::length(other_cam->view[column] - cam->view[column]) < 1e-9);
+    }
+}
+
 TEST_CASE("arcball reset restores the initial fitted view")
 {
   unique_camera cam(dew_camera_create());

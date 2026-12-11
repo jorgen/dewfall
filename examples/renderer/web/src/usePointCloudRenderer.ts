@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import {
   loadDewRender,
   type Aabb,
+  type CameraView,
   type Connection,
   type FrameTimings,
   type MemoryStats,
@@ -10,6 +11,7 @@ import {
 } from './dewRender';
 import { installDecodeWorkerPool } from './decodeWorkerPool';
 import { detectDeviceProfile } from './deviceProfile';
+import type { LinkedView } from './shareLink';
 
 // Device-class defaults (mobile gets small memory/GPU/IO budgets; desktop keeps the historical values).
 // Evaluated once — the profile also sizes the decode-worker pool below.
@@ -107,6 +109,13 @@ export const DEFAULT_CONTROLS: ViewControls = {
   debugTransitions: false,
 };
 
+export const CONTROL_RANGES = {
+  pointSize: [0.0001, 1],
+  lodScaleBase: [1, 5],
+  pixelErrorThreshold: [0.01, 3],
+  renderDensityPx: [0.5, 6],
+} as const;
+
 const applySpacing = (r: Renderer, c: ViewControls) => r.setMinPointSpacing(c.limitSpacing ? c.minPointSpacing : 0);
 
 const APPLY: { [K in keyof ViewControls]: (r: Renderer, c: ViewControls) => void } = {
@@ -169,6 +178,7 @@ export interface RendererState {
   controls: ViewControls;
   setControl: <K extends keyof ViewControls>(key: K, value: ViewControls[K]) => void;
   getDiagnostics: () => Diagnostics | null;
+  getView: () => CameraView;
   resetView: () => void;
   levelPlane: () => void;
   flipPlane: () => void;
@@ -229,6 +239,7 @@ function pickDefaultAttribute(names: string[]): string | null {
 export function usePointCloudRenderer(
   canvasRef: RefObject<HTMLCanvasElement | null>,
   connection: Connection | null,
+  linked: { url: string; view: LinkedView } | null,
 ): RendererState {
   const [status, setStatus] = useState<RendererStatus>('idle');
   const [error, setError] = useState<string | null>(null);
@@ -236,7 +247,8 @@ export function usePointCloudRenderer(
   const [activeAttribute, setActiveAttributeState] = useState<string | null>(null);
   const [pointsRendered, setPointsRendered] = useState(0);
   const [aabb, setAabb] = useState<Aabb | null>(null);
-  const [controls, setControlsState] = useState<ViewControls>(DEFAULT_CONTROLS);
+  const [controls, setControlsState] = useState<ViewControls>(() => ({ ...DEFAULT_CONTROLS, ...linked?.view.controls }));
+  const pendingLink = useRef(linked);
   const rendererRef = useRef<Renderer | null>(null);
   // Latest controls for the connect effect to apply without re-running on every tweak.
   const controlsRef = useRef(controls);
@@ -294,11 +306,18 @@ export function usePointCloudRenderer(
         // throws nothing below has been wired yet and the catch only has to dispose.
         const names = r.getAttributeNames();
         const bounds = r.getAabb();
-        controlsRef.current = { ...controlsRef.current, minPointSpacing: diagonal(bounds) / 2000 };
+        const link = pendingLink.current;
+        pendingLink.current = null;
+        const view = link && link.url === connection.url ? link.view : null;
+        controlsRef.current = {
+          ...controlsRef.current,
+          minPointSpacing: view?.controls.minPointSpacing ?? diagonal(bounds) / 2000,
+        };
         setControlsState(controlsRef.current);
         // Apply the current view controls to the fresh renderer so the UI and renderer agree from the
         // first frame (and a reconnect preserves the user's settings).
         for (const apply of Object.values(APPLY)) apply(r, controlsRef.current);
+        if (view?.camera) r.setView(view.camera);
 
         // --- dirty-driven render loop: coalesce redraw requests into a single rAF ---
         let raf = 0;
@@ -549,7 +568,7 @@ export function usePointCloudRenderer(
         setAttributes(names);
         // Pick a sensible default color attribute by precedence rather than always the first (xyz):
         // rgb, then intensity, then the first usable non-coordinate attribute, falling back to xyz.
-        const preferred = pickDefaultAttribute(names);
+        const preferred = view?.attribute && names.includes(view.attribute) ? view.attribute : pickDefaultAttribute(names);
         if (preferred) r.setAttribute(preferred);
         setActiveAttributeState(preferred);
         setAabb(bounds);
@@ -617,6 +636,10 @@ export function usePointCloudRenderer(
     };
   }, []);
 
+  const getView = useCallback(() => {
+    if (!rendererRef.current) throw new Error('there is no view without a renderer');
+    return rendererRef.current.getView();
+  }, []);
   const resetView = useCallback(() => rendererRef.current?.resetView(), []);
   const levelPlane = useCallback(() => rendererRef.current?.levelPlane(), []);
   const flipPlane = useCallback(() => rendererRef.current?.flipPlane(), []);
@@ -632,6 +655,7 @@ export function usePointCloudRenderer(
     controls,
     setControl,
     getDiagnostics,
+    getView,
     resetView,
     levelPlane,
     flipPlane,

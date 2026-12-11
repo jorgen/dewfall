@@ -55,6 +55,10 @@ DEW_RENDER_EXPORT void dew_arcball_set_up_axis(struct dew_arcball_t *arcball, co
  * and turns to look at the center; looking straight at the plane, it moves by as little as it takes not to. What
  * dew_arcball_reset goes back to stays the same. */
 DEW_RENDER_EXPORT void dew_arcball_set_plane(struct dew_arcball_t *arcball, const double center[3], const double up[3]);
+/* Take up the orbit that has the eye at `eye`, around `center`, in the plane through it that `up` is the normal of:
+ * what an arcball with that center and plane shows from that eye. `eye` is not at `center`, and `up` has a length and
+ * does not point along the line between them. What dew_arcball_reset goes back to stays the same. */
+DEW_RENDER_EXPORT void dew_arcball_set_view(struct dew_arcball_t *arcball, const double eye[3], const double center[3], const double up[3]);
 /* Turn the plane the camera orbits in over: its normal points the other way, and the eye moves to its mirror image
  * through the plane, to look at the same center from the other side. */
 DEW_RENDER_EXPORT void dew_arcball_flip_plane(struct dew_arcball_t *arcball);
