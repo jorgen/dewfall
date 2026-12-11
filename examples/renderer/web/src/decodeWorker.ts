@@ -9,6 +9,7 @@
 
 type DecodeRequest = {
   id: number;
+  heapLimitMb: number;
   treeScale: number;
   treeOffset: [number, number, number];
   formats: { type: number; components: number }[]; // length 4
@@ -16,17 +17,25 @@ type DecodeRequest = {
   wantSalvage?: boolean;                             // leaf: also return the raw points+attr blobs (virtual LOD)
 };
 
+const WASM_PAGE_BYTES = 64 * 1024;
+const INITIAL_HEAP_MB = 64;
+const KEEP_HEAP_MB = 192;
+
+const pagesFor = (mb: number) => (mb * 1024 * 1024) / WASM_PAGE_BYTES;
+
+interface Decoder {
+  module: any;
+  memory: WebAssembly.Memory;
+}
+
+let decoder: Decoder | null = null;
+
 // Load the decode module (dew_decode_worker.mjs) the same Vite-safe way the render module does: fetch the
 // Emscripten glue as text and import it through a Blob URL, so the /public asset never goes through Vite's
 // module-transform pipeline. locateFile then resolves the sibling .wasm. Resolved against the app origin
 // root (where copy-wasm places the artifacts); a sub-path deployment would need the base passed in.
-let modulePromise: Promise<any> | null = null;
-function getModule(): Promise<any> {
-  if (!modulePromise) modulePromise = instantiate();
-  return modulePromise;
-}
-
-async function instantiate(): Promise<any> {
+async function instantiate(heapLimitMb: number): Promise<Decoder> {
+  const memory = new WebAssembly.Memory({ initial: pagesFor(INITIAL_HEAP_MB), maximum: pagesFor(heapLimitMb) });
   const glueUrl = new URL('/dew_decode_worker.mjs', self.location.href).href;
   const source = await fetch(glueUrl).then((r) => {
     if (!r.ok) throw new Error(`failed to fetch ${glueUrl}: HTTP ${r.status}`);
@@ -35,15 +44,19 @@ async function instantiate(): Promise<any> {
   const blobUrl = URL.createObjectURL(new Blob([source], { type: 'text/javascript' }));
   try {
     const factory = (await import(/* @vite-ignore */ blobUrl)).default as (arg?: Record<string, unknown>) => Promise<any>;
-    return await factory({ locateFile: (path: string) => new URL('/' + path, self.location.href).href });
+    const module = await factory({
+      wasmMemory: memory,
+      locateFile: (path: string) => new URL('/' + path, self.location.href).href,
+    });
+    return { module, memory };
   } finally {
     URL.revokeObjectURL(blobUrl);
   }
 }
 
-self.onmessage = async (ev: MessageEvent<DecodeRequest>) => {
-  const req = ev.data;
-  const Module = await getModule();
+async function decode(req: DecodeRequest): Promise<void> {
+  decoder ??= await instantiate(req.heapLimitMb);
+  const { module: Module, memory } = decoder;
 
   // decodeNode returns an object whose vertex/attribute/repLevel are typed_memory_views into the wasm heap.
   // Copy each into its own ArrayBuffer immediately (before any further wasm allocation can move the heap),
@@ -89,4 +102,19 @@ self.onmessage = async (ev: MessageEvent<DecodeRequest>) => {
     (b): b is ArrayBuffer => b !== null,
   );
   (self as unknown as Worker).postMessage(reply, transfer);
+
+  if (memory.buffer.byteLength > KEEP_HEAP_MB * 1024 * 1024) decoder = null;
+}
+
+let queue = Promise.resolve();
+
+self.onmessage = (ev: MessageEvent<DecodeRequest>) => {
+  const req = ev.data;
+  queue = queue.then(() =>
+    decode(req).catch((error) => {
+      decoder = null;
+      console.error(`[decode-worker] node dropped: ${error}`);
+      self.postMessage({ id: req.id, failed: true });
+    }),
+  );
 };

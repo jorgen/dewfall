@@ -183,6 +183,11 @@ render::loaded_node_data_t worker_node_data_loader_t::get_data(render::load_hand
     return {};
 
   render::loaded_node_data_t out;
+  if (reply["failed"].isTrue())
+  {
+    out.decode_failed = true;
+    return out;
+  }
   out.point_count = reply["pointCount"].as<uint32_t>();
   out.has_lod_order = reply["hasLodOrder"].as<bool>();
   out.draw_type = static_cast<dew_draw_type_t>(reply["drawType"].as<int>());

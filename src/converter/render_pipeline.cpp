@@ -301,7 +301,7 @@ io_upload_stats_t process_io_and_upload(
         }
         else
         {
-          node.io_state = render_node_io_state::none;
+          node.io_state = node.loaded_data.decode_failed ? render_node_io_state::failed : render_node_io_state::none;
         }
       }
       stats.backlog_bytes += estimate_node_cpu_bytes(node.walker_data);
@@ -325,6 +325,8 @@ io_upload_stats_t process_io_and_upload(
       // the promoter clears monolith_freed + io_state so it reloads here.
       if (node.gpu_state == render_node_gpu_state::none && node.fade_state != render_node_fade_state::fade_out && !node.monolith_freed)
         load_list.push_back({i, node.cached_distance});
+      break;
+    case render_node_io_state::failed:
       break;
     }
   }

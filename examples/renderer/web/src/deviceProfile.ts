@@ -14,6 +14,8 @@ export interface DeviceProfile {
   maxInFlightIo: number;
   /** Decode-worker pool size (each worker owns an independent wasm heap). */
   decodeWorkers: number;
+  /** Ceiling (MB) for each decode worker's wasm heap. At most MAXIMUM_MEMORY in src/wasm/CMakeLists.txt. */
+  decodeHeapMb: number;
 }
 
 export function detectDeviceProfile(): DeviceProfile {
@@ -25,12 +27,13 @@ export function detectDeviceProfile(): DeviceProfile {
   const lowMem = nav.deviceMemory !== undefined && nav.deviceMemory <= 4;
   const isMobile = lowMem || (uaMobile && touchDevice) || (touchDevice && /Mac/.test(navigator.userAgent));
   return isMobile
-    ? { isMobile, memoryBudgetMb: 256, gpuBudgetMb: 160, maxInFlightIo: 16, decodeWorkers: 2 }
+    ? { isMobile, memoryBudgetMb: 256, gpuBudgetMb: 160, maxInFlightIo: 16, decodeWorkers: 2, decodeHeapMb: 256 }
     : {
         isMobile,
         memoryBudgetMb: 1024,
         gpuBudgetMb: 512,
         maxInFlightIo: 64,
         decodeWorkers: Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 4) - 1)),
+        decodeHeapMb: 1024,
       };
 }

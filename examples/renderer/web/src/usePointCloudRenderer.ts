@@ -27,7 +27,7 @@ function ensureDecodeWorkerPool(): Promise<void> {
         const res = await fetch(url, { method: 'HEAD' });
         if (res.ok) {
           // Each worker owns an independent wasm heap, so mobile runs fewer of them (device profile).
-          installDecodeWorkerPool(DEVICE_PROFILE.decodeWorkers);
+          installDecodeWorkerPool(DEVICE_PROFILE.decodeWorkers, DEVICE_PROFILE.decodeHeapMb);
           console.info(`[dew] off-main-thread decode enabled (${DEVICE_PROFILE.decodeWorkers} workers)`);
         } else {
           console.info('[dew] decode worker module absent — using inline decode');

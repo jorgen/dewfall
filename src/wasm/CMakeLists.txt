@@ -250,11 +250,12 @@ target_link_options(dew_decode_worker PRIVATE
     "-sDISABLE_EXCEPTION_THROWING=0"
     --bind
     "-sALLOW_MEMORY_GROWTH=1"          # note: NO -sFETCH / NO -sASYNCIFY -- pure CPU
-    # Each worker owns an independent heap; per-job peak is bounded by the largest node (compressed +
-    # decompressed + decode outputs + salvage clones), well under 256MB. See the render module's ceiling
-    # comment for the ABORTING_MALLOC semantics.
-    "-sMAXIMUM_MEMORY=256MB"
+    # Each worker owns an independent heap. A LOD node is not bounded by node_point_limit: a thick scan
+    # makes nodes of 8M points, which do not fit in 256MB. The page passes in a memory with a lower ceiling
+    # on phones (deviceProfile.ts), and decodeWorker.ts replaces the module when a job outgrows it.
+    "-sMAXIMUM_MEMORY=1GB"
     "-sINITIAL_MEMORY=64MB"
+    "-sIMPORTED_MEMORY=1"
     "-sEXIT_RUNTIME=0"
     "-sMODULARIZE=1"
     "-sEXPORT_ES6=1"

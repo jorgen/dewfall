@@ -58,6 +58,8 @@ struct loaded_node_data_t
   std::array<uint32_t, 64> prefix_count = {};
   bool has_lod_order = false;
 
+  bool decode_failed = false;
+
   std::shared_ptr<void> _impl_data;
 
   void release()

@@ -32,6 +32,7 @@ enum class render_node_io_state : uint8_t
   loading,
   converting,
   loaded,
+  failed,
 };
 
 enum class render_node_gpu_state : uint8_t

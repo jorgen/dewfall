@@ -23,6 +23,7 @@
 #include "renderer_callbacks.hpp"
 
 #include <vio/thread_pool.h>
+#include <thread>
 
 namespace
 {
@@ -281,6 +282,58 @@ TEST_CASE("deferred (pending-destroy) bytes pre-charge the backlog cap")
                                      camera, limits, 0.0, 1.0, false, 0, nullptr);
   REQUIRE(stats.io_scheduled == 1);
   REQUIRE(stats.io_denied_backlog > 0);
+}
+
+struct failing_decode_loader_t : stub_node_loader_t
+{
+  bool is_ready(render::load_handle_t) override
+  {
+    return true;
+  }
+  render::loaded_node_data_t get_data(render::load_handle_t) override
+  {
+    render::loaded_node_data_t failed;
+    failed.decode_failed = true;
+    return failed;
+  }
+};
+
+TEST_CASE("a node that cannot be decoded is not loaded again and frees its share of the backlog")
+{
+  render::callback_manager_t callbacks(nullptr);
+  failing_decode_loader_t loader;
+  vio::thread_pool_t pool(1);
+  auto render_list = make_render_list(2, 100'000);
+
+  io_limits_t limits;
+  limits.max_concurrent_io = 64;
+  limits.max_new_io_per_frame = 64;
+  limits.decoded_backlog_cap = estimate_node_cpu_bytes(render_list[0]->walker_data); // one node at a time
+  limits.gpu_memory_budget = 512_mb;
+
+  render::frame_camera_cpp_t camera = {};
+  auto run_frame = [&] {
+    auto stats = process_io_and_upload(render_list, glm::dvec3(0.0), tree_config_t(), callbacks, &loader, pool,
+                                       camera, limits, 0.0, 1.0, false, 0, nullptr);
+    for (auto &node : render_list)
+      while (node->io_state == render_node_io_state::converting && !node->convert_done.load(std::memory_order_acquire))
+        std::this_thread::yield();
+    return stats;
+  };
+
+  io_upload_stats_t stats;
+  for (int frame = 0; frame < 12; frame++)
+    stats = run_frame();
+
+  REQUIRE(loader.requests == 2);
+  REQUIRE(render_list[0]->io_state == render_node_io_state::failed);
+  REQUIRE(render_list[1]->io_state == render_node_io_state::failed);
+  REQUIRE(stats.backlog_bytes == 0);
+  REQUIRE(stats.io_in_flight == 0);
+
+  handle_attribute_change(render_list, callbacks, &loader);
+  run_frame();
+  REQUIRE(loader.requests == 3);
 }
 
 } // namespace

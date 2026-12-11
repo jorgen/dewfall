@@ -35,7 +35,10 @@ class DecodeWorkerPoolImpl implements DecodeWorkerPool {
   private completed: DecodeReply[] = [];
   private next = 0;
 
-  constructor(size: number) {
+  constructor(
+    size: number,
+    private readonly heapLimitMb: number,
+  ) {
     for (let i = 0; i < size; i++) {
       // Vite resolves this to a bundled, code-split module worker in both dev and build.
       const w = new Worker(new URL('./decodeWorker.ts', import.meta.url), { type: 'module' });
@@ -59,6 +62,7 @@ class DecodeWorkerPoolImpl implements DecodeWorkerPool {
     const off = msg.treeOffset;
     const req = {
       id,
+      heapLimitMb: this.heapLimitMb,
       treeScale: msg.treeScale,
       treeOffset: [off[0], off[1], off[2]] as [number, number, number],
       formats: [0, 1, 2, 3].map((i) => ({ type: msg.formats[i].type, components: msg.formats[i].components })),
@@ -92,12 +96,11 @@ class DecodeWorkerPoolImpl implements DecodeWorkerPool {
  * already installed). The wasm render module picks it up when a data source is created; without it, decode
  * falls back to the main thread. Returns null if Web Workers are unavailable.
  */
-export function installDecodeWorkerPool(size?: number): DecodeWorkerPool | null {
+export function installDecodeWorkerPool(size: number, heapLimitMb: number): DecodeWorkerPool | null {
   const g = globalThis as unknown as { __dewDecodePool?: DecodeWorkerPool };
   if (g.__dewDecodePool) return g.__dewDecodePool;
   if (typeof Worker === 'undefined') return null;
-  const n = size ?? Math.max(1, Math.min(4, (navigator.hardwareConcurrency || 4) - 1));
-  const pool = new DecodeWorkerPoolImpl(n);
+  const pool = new DecodeWorkerPoolImpl(size, heapLimitMb);
   g.__dewDecodePool = pool;
   return pool;
 }
