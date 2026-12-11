@@ -163,7 +163,7 @@ void point_buffer_subdivide_type(const read_only_points_t &points, input_storage
 
 #ifndef NDEBUG
   morton::morton192_t node_max = morton::morton_or(node_min, morton::morton_mask_create<uint64_t, 3>(lod));
-  assert(points.header.morton_min < node_max);
+  assert(points.header.morton_min <= node_max);
   morton::morton_t<T, C> local_node_min;
   morton::morton_downcast(node_min, local_node_min);
   morton::morton_t<T, C> local_node_max;

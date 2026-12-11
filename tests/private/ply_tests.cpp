@@ -372,6 +372,35 @@ TEST_CASE("ply: points in no order are not unpacked over and over")
   }
 }
 
+TEST_CASE("ply: a stored piece may start on the last position of a node")
+{
+  constexpr uint32_t side = 16;
+  constexpr int32_t far = 1 << 28; // makes the stored grid's step 1
+  body_t body;
+  for (uint32_t i = 0; i < side * side * side; i++)
+    body.add(int32_t(i % side)).add(int32_t(i / side % side)).add(int32_t(i / side / side));
+  body.add(far).add(far).add(far);
+  const ply_path_t ply("ply_cube.ply", "ply\nformat binary_little_endian 1.0\nelement vertex " + std::to_string(side * side * side + 1) + "\nproperty int x\nproperty int y\nproperty int z\n" + k_header_end + body.bytes);
+  for (uint32_t node_point_limit = 9; node_point_limit < 33; node_point_limit++)
+  {
+    CAPTURE(node_point_limit);
+    REQUIRE(convert({{ply.name}}, node_point_limit, nullptr, 1 << 20).status == dew_conversion_status_completed);
+
+    const auto points = read_back({});
+    std::vector<bool> seen(side * side * side);
+    REQUIRE(points.positions.size() == seen.size() + 1);
+    for (const auto &position : points.positions)
+    {
+      if (position[0] == far)
+        continue;
+      const auto index = uint32_t(std::lround(position[0]) + side * (std::lround(position[1]) + side * std::lround(position[2])));
+      REQUIRE(index < seen.size());
+      REQUIRE(!seen[index]);
+      seen[index] = true;
+    }
+  }
+}
+
 TEST_CASE("ply: very small and very large coordinates are stored as precisely as they are given")
 {
   // In metres a few micrometres apart, and in millimetres far below the octree's usual origin.
