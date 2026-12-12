@@ -60,6 +60,8 @@ export interface ViewControls {
   showPlane: boolean;
   /** Turn the sky and the ground with the plane the camera orbits in. */
   skyFollowsPlane: boolean;
+  /** Where the ground is: from below all of the data, at 0, to above all of it, at 1. */
+  groundHeight: number;
   renderPoints: boolean;
   /** Point splat world size. */
   pointSize: number;
@@ -96,6 +98,7 @@ export const DEFAULT_CONTROLS: ViewControls = {
   upAxis: 4,
   showPlane: false,
   skyFollowsPlane: false,
+  groundHeight: 0,
   renderPoints: true,
   pointSize: 0.05,
   lodScaleBase: 1.1,
@@ -117,6 +120,7 @@ export const CONTROL_RANGES = {
   lodScaleBase: [1, 5],
   pixelErrorThreshold: [0.01, 3],
   renderDensityPx: [0.5, 6],
+  groundHeight: [0, 1],
 } as const;
 
 const applySpacing = (r: Renderer, c: ViewControls) => r.setMinPointSpacing(c.limitSpacing ? c.minPointSpacing : 0);
@@ -126,6 +130,7 @@ const APPLY: { [K in keyof ViewControls]: (r: Renderer, c: ViewControls) => void
   orbiting: (r, c) => r.setOrbiting(c.orbiting),
   showPlane: (r, c) => r.setShowPlane(c.showPlane),
   skyFollowsPlane: (r, c) => r.setSkyFollowsPlane(c.skyFollowsPlane),
+  groundHeight: (r, c) => r.setGroundHeight(c.groundHeight),
   renderPoints: (r, c) => r.setRenderPoints(c.renderPoints),
   pointSize: (r, c) => r.setPointSize(c.pointSize),
   lodScaleBase: (r, c) => r.setLodScaleBase(c.lodScaleBase),

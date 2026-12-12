@@ -306,7 +306,7 @@ coarse-to-fine order that has one point per such cell.
   (`view_camera_t::orbit_points_in`), fits a plane to those and hands it to `dew_arcball_set_plane`
 - `view_camera.h` — the camera that this viewer and the web one (`renderer_wasm.cpp`) share: orbit or FPS, the up
   axis, Reset view, Level, Flip, picking a plane, and the sky's up and ground (`sky()`: the up axis, or with
-  "Sky follows the plane" the orbit plane's normal). The two panels (`panel_t` and `web/src/Controls.tsx`) offer the
+  "Sky follows the plane" the orbit plane's normal; Ground height puts the grid from below the data to above it). The two panels (`panel_t` and `web/src/Controls.tsx`) offer the
   same controls under the same names: change both. `deploy/Dockerfile` lists the headers the web build needs
 
 Pattern for implementing a custom renderer:

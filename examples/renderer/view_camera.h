@@ -343,9 +343,9 @@ public:
   {
     return _up;
   }
-  // The sky is above the up axis, or with `follow_plane` above the plane the camera orbits in. The ground is below
-  // all of the data either way.
-  [[nodiscard]] sky_t sky(bool follow_plane) const
+  // The sky is above the up axis, or with `follow_plane` above the plane the camera orbits in. The ground is
+  // `ground_height` of the way from below all of the data, at 0, to above all of it, at 1.
+  [[nodiscard]] sky_t sky(bool follow_plane, double ground_height) const
   {
     vec3d_t up = _up;
     if (follow_plane && _arcball)
@@ -353,17 +353,18 @@ public:
       dew_arcball_get_up_axis(_arcball.get(), up.data());
       const double length = std::sqrt(plane_fit_detail::dot(up, up));
       if (!(length > 0.0))
-        return sky(false);
+        return sky(false, ground_height);
       for (double &n : up)
         n /= length;
     }
-    double ground = std::numeric_limits<double>::max();
+    double lowest = std::numeric_limits<double>::max(), highest = std::numeric_limits<double>::lowest();
     for (int corner = 0; corner < 8; corner++)
     {
       const vec3d_t at = {(corner & 1) ? _extent.max[0] : _extent.min[0], (corner & 2) ? _extent.max[1] : _extent.min[1], (corner & 4) ? _extent.max[2] : _extent.min[2]};
-      ground = std::min(ground, plane_fit_detail::dot(at, up));
+      lowest = std::min(lowest, plane_fit_detail::dot(at, up));
+      highest = std::max(highest, plane_fit_detail::dot(at, up));
     }
-    return {up, ground};
+    return {up, lowest + std::clamp(ground_height, 0.0, 1.0) * (highest - lowest)};
   }
   [[nodiscard]] double grid_size() const
   {

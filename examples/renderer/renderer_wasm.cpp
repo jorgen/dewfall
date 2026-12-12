@@ -446,6 +446,12 @@ public:
     _sky_follows_plane = follow;
     mark_dirty();
   }
+  // Where the ground is: from below all of the data, at 0, to above all of it, at 1.
+  void setGroundHeight(double height)
+  {
+    _ground_height = height;
+    mark_dirty();
+  }
   void orbitArea(double left, double top, double right, double bottom)
   {
     _orbit_area = area_t{left, top, right, bottom};
@@ -512,7 +518,7 @@ private:
       double tmin[3], tmax[3];
       dew_converter_data_source_get_tight_aabb(_cds, tmin, tmax);
       _view->include(tmin, tmax);
-      const sky_t sky = _view->sky(_sky_follows_plane);
+      const sky_t sky = _view->sky(_sky_follows_plane, _ground_height);
       if (sky != _sky)
       {
         dew_environment_data_source_set_up_axis(_environment, sky.up.data());
@@ -544,6 +550,7 @@ private:
   bool _render_points = true;
   bool _show_plane = false;
   bool _sky_follows_plane = false;
+  double _ground_height = 0.0;
   // What the environment was told last.
   std::optional<sky_t> _sky;
   std::optional<area_t> _orbit_area;
@@ -671,6 +678,7 @@ EMSCRIPTEN_BINDINGS(dew_render)
     .function("setUpAxis", &renderer_wasm_t::setUpAxis)
     .function("setShowPlane", &renderer_wasm_t::setShowPlane)
     .function("setSkyFollowsPlane", &renderer_wasm_t::setSkyFollowsPlane)
+    .function("setGroundHeight", &renderer_wasm_t::setGroundHeight)
     .function("orbitArea", &renderer_wasm_t::orbitArea)
     .function("levelPlane", &renderer_wasm_t::levelPlane)
     .function("flipPlane", &renderer_wasm_t::flipPlane)

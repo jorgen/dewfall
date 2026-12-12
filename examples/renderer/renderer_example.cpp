@@ -171,6 +171,8 @@ struct settings_t
   bool show_plane = false;
   // Turn the sky and the ground with the plane the arcball orbits in, rather than keep them on the up axis.
   bool sky_follows_plane = false;
+  // Where the ground is: from below all of the data, at 0, to above all of it, at 1.
+  float ground_height = 0.0f;
   bool render_points = true;
   int attribute = 0;
   float screen_fraction_threshold = 0.65f;
@@ -683,7 +685,7 @@ private:
     double tight_min[3], tight_max[3];
     dew_converter_data_source_get_tight_aabb(_points.handle(), tight_min, tight_max);
     _view.include(tight_min, tight_max);
-    const sky_t sky = _view.sky(_applied.sky_follows_plane);
+    const sky_t sky = _view.sky(_applied.sky_follows_plane, double(_applied.ground_height));
     if (sky == _sky)
       return;
     dew_environment_data_source_set_up_axis(_environment.handle(), sky.up.data());
@@ -949,7 +951,7 @@ public:
   // A slider that has the focus moves with the arrow keys.
   [[nodiscard]] bool sliding() const
   {
-    return _threshold.focused() || _density.focused() || _spacing.focused() || _budget.focused() || _memory_budget.focused() || _upload_budget.focused() || _in_flight.focused() || _point_size.focused() || _lod_base.focused();
+    return _threshold.focused() || _density.focused() || _spacing.focused() || _budget.focused() || _memory_budget.focused() || _upload_budget.focused() || _in_flight.focused() || _point_size.focused() || _lod_base.focused() || _ground_height.focused();
   }
 
   [[nodiscard]] ui::node_t view() const
@@ -1081,6 +1083,8 @@ public:
         under("Max in-flight IO", ui::mount(_in_flight, {.value = float(now.max_in_flight_io), .min = 8.0f, .max = 512.0f, .width = room}), fmt::format("{}", now.max_in_flight_io)));
 
       rows.push_back(ui::label({.text = "Scene", .size = 17}));
+      rows.push_back(under("Ground height", ui::mount(_ground_height, {.value = now.ground_height, .min = 0.0f, .max = 1.0f, .width = room}),
+                           fmt::format("{:.0f} % up the data", double(now.ground_height) * 100.0)));
       rows.push_back(ui::mount(_virtual_subnodes, {.label = "Virtual subnodes", .checked = now.virtual_subnodes}));
       rows.push_back(ui::mount(_bounding_boxes, {.label = "Show bounding boxes", .checked = now.show_bounding_boxes}));
       rows.push_back(ui::mount(_debug_transitions, {.label = "Debug transitions", .checked = now.debug_transitions}));
@@ -1153,7 +1157,7 @@ public:
     auto presses = ui::subscribe<ui::press_event_t>(_open_other.press, _browse.press, _open.press, _cancel.press, _arcball.press, _fps.press, _reset_view.press, _pick_area.press, _level.press, _flip.press);
     auto toggles = ui::subscribe<ui::toggle_event_t>(_show_plane.changed, _sky_follows_plane.changed, _render_points.changed, _limit_spacing.changed, _virtual_subnodes.changed, _bounding_boxes.changed, _debug_transitions.changed, _timings.changed);
     auto selections = ui::subscribe<ui::select_event_t>(_attribute.changed, _up_axis.changed);
-    auto slides = ui::subscribe<slide_event_t>(_threshold.changed, _density.changed, _spacing.changed, _budget.changed, _memory_budget.changed, _upload_budget.changed, _in_flight.changed, _point_size.changed, _lod_base.changed);
+    auto slides = ui::subscribe<slide_event_t>(_threshold.changed, _density.changed, _spacing.changed, _budget.changed, _memory_budget.changed, _upload_budget.changed, _in_flight.changed, _point_size.changed, _lod_base.changed, _ground_height.changed);
     auto edits = ui::subscribe<ui::line_edit_event_t>(_url_edit.changed, _connection_edit.changed);
     auto submits = ui::subscribe<ui::line_edit_event_t>(_url_edit.submitted, _connection_edit.submitted);
     // The scene changes without the controls being told: points stream in, a dataset arrives.
@@ -1266,6 +1270,8 @@ public:
           wanted.max_in_flight_io = int(std::lround(slide.value));
         else if (slide.source == &_point_size)
           wanted.point_world_size = slide.value;
+        else if (slide.source == &_ground_height)
+          wanted.ground_height = slide.value;
         else
           wanted.lod_scale_base = slide.value;
         break;
@@ -1324,7 +1330,7 @@ private:
   ui::line_edit_t _url_edit, _connection_edit;
   ui::checkbox_t _show_plane, _sky_follows_plane, _render_points, _limit_spacing, _virtual_subnodes, _bounding_boxes, _debug_transitions, _timings;
   ui::combobox_t _attribute, _up_axis;
-  slider_t _threshold, _density, _spacing, _budget, _memory_budget, _upload_budget, _in_flight, _point_size, _lod_base;
+  slider_t _threshold, _density, _spacing, _budget, _memory_budget, _upload_budget, _in_flight, _point_size, _lod_base, _ground_height;
 };
 
 // ---- the window

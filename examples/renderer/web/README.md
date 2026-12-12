@@ -68,6 +68,7 @@ The link adds these to the query above:
 | `attribute` | the attribute that colors the points |
 | `size`, `lod`, `threshold`, `density` | Point world size, LOD scale base, Screen fraction threshold, Render density |
 | `spacing` | Least spacing; Limit point spacing is on when it is there |
+| `ground` | Ground height, from 0 (below all of the data) to 1 (above all of it); 0 when it is not there |
 
 A parameter that cannot be read is left out of the view and named above the controls.
 

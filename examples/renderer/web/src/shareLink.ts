@@ -50,6 +50,7 @@ export function viewLink(
     ['threshold', rounded(controls.pixelErrorThreshold, 6)],
     ['density', rounded(controls.renderDensityPx, 6)],
   );
+  if (controls.groundHeight > 0) entries.push(['ground', rounded(controls.groundHeight, 3)]);
   if (controls.limitSpacing) entries.push(['spacing', rounded(controls.minPointSpacing, 6)]);
   entries.push(['virtual', flag(controls.enableVirtualSubtrees)], ['boxes', flag(controls.showBoundingBoxes)]);
   const query = entries
@@ -99,6 +100,7 @@ export function linkedView(params: URLSearchParams): { view: LinkedView; ignored
   set('lodScaleBase', read('lod', within(CONTROL_RANGES.lodScaleBase)));
   set('pixelErrorThreshold', read('threshold', within(CONTROL_RANGES.pixelErrorThreshold)));
   set('renderDensityPx', read('density', within(CONTROL_RANGES.renderDensityPx)));
+  set('groundHeight', read('ground', within(CONTROL_RANGES.groundHeight)));
   const spacing = read('spacing', within([Number.MIN_VALUE, Number.MAX_VALUE]));
   if (spacing !== undefined) {
     controls.limitSpacing = true;

@@ -362,6 +362,15 @@ export function Controls({ renderer, connection }: { renderer: RendererState; co
 
       <section className="controls__section">
         <h2>Scene</h2>
+        <Slider
+          label="Ground height"
+          title="Where the ground grid is: from below all of the data to above all of it, along the way the sky is up."
+          {...slide('groundHeight')}
+          min={CONTROL_RANGES.groundHeight[0]}
+          max={CONTROL_RANGES.groundHeight[1]}
+          step={0.01}
+          text={`${Math.round(controls.groundHeight * 100)} % up the data`}
+        />
         <Checkbox
           label="Virtual subnodes"
           title="Render-time balanced LOD for sparse 'spanning' leaves (near+far in one octree node). Off = those leaves fall back to their full-resolution monolith. Toggle to A/B compare on one view."
