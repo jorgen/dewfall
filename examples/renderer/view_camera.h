@@ -40,6 +40,14 @@ inline vec3d_t middle(const dew_aabb_t &aabb)
   return {(aabb.min[0] + aabb.max[0]) * 0.5, (aabb.min[1] + aabb.max[1]) * 0.5, (aabb.min[2] + aabb.max[2]) * 0.5};
 }
 
+// The direction of the sky, and how far along it the ground is.
+struct sky_t
+{
+  vec3d_t up{};
+  double ground = 0;
+  friend bool operator==(const sky_t &, const sky_t &) = default;
+};
+
 struct camera_view_t
 {
   bool orbiting = true;
@@ -67,6 +75,7 @@ public:
   {
     for (int n = 0; n < 3; n++)
       std::tie(_aabb.min[n], _aabb.max[n]) = std::minmax(aabb.min[n], aabb.max[n]);
+    _extent = _aabb;
     set_perspective();
     set_up_axis(up_axis);
   }
@@ -76,7 +85,6 @@ public:
     _up_index = size_t(axis / 2);
     _up = {};
     _up[_up_index] = axis % 2 == 0 ? 1.0 : -1.0;
-    _ground = lowest(_aabb.min, _aabb.max);
     reset();
   }
 
@@ -335,24 +343,43 @@ public:
   {
     return _up;
   }
-  [[nodiscard]] double ground() const
+  // The sky is above the up axis, or with `follow_plane` above the plane the camera orbits in. The ground is below
+  // all of the data either way.
+  [[nodiscard]] sky_t sky(bool follow_plane) const
   {
-    return _ground;
+    vec3d_t up = _up;
+    if (follow_plane && _arcball)
+    {
+      dew_arcball_get_up_axis(_arcball.get(), up.data());
+      const double length = std::sqrt(plane_fit_detail::dot(up, up));
+      if (!(length > 0.0))
+        return sky(false);
+      for (double &n : up)
+        n /= length;
+    }
+    double ground = std::numeric_limits<double>::max();
+    for (int corner = 0; corner < 8; corner++)
+    {
+      const vec3d_t at = {(corner & 1) ? _extent.max[0] : _extent.min[0], (corner & 2) ? _extent.max[1] : _extent.min[1], (corner & 4) ? _extent.max[2] : _extent.min[2]};
+      ground = std::min(ground, plane_fit_detail::dot(at, up));
+    }
+    return {up, ground};
   }
   [[nodiscard]] double grid_size() const
   {
     const size_t a = (_up_index + 1) % 3, b = (_up_index + 2) % 3;
     return std::max(_aabb.max[a] - _aabb.min[a], _aabb.max[b] - _aabb.min[b]) / 10.0;
   }
-  [[nodiscard]] bool lower_ground(const double (&min)[3], const double (&max)[3])
+  // Points can turn up outside the box the dataset gave: the ground goes below those as well.
+  void include(const double (&min)[3], const double (&max)[3])
   {
     if (min[0] == std::numeric_limits<double>::max())
-      return false;
-    const double found = lowest(min, max);
-    if (!(found < _ground))
-      return false;
-    _ground = found;
-    return true;
+      return;
+    for (int n = 0; n < 3; n++)
+    {
+      _extent.min[n] = std::min(_extent.min[n], min[n]);
+      _extent.max[n] = std::max(_extent.max[n], max[n]);
+    }
   }
 
 private:
@@ -370,11 +397,6 @@ private:
       dew_fps_destroy(fps);
     }
   };
-
-  [[nodiscard]] double lowest(const double (&min)[3], const double (&max)[3]) const
-  {
-    return std::min(_up[_up_index] * min[_up_index], _up[_up_index] * max[_up_index]);
-  }
 
   // The depth range fits datasets from some metres to kilometres across. One that is smaller than that
   // (an object, in metres) or larger (a scene, in millimetres) gets a range of its own size.
@@ -408,9 +430,10 @@ private:
   std::optional<fitted_plane_t> _fitted;
   std::string _orbit_error;
   dew_aabb_t _aabb{};
+  // The dataset's box and every point that was found outside it.
+  dew_aabb_t _extent{};
   vec3d_t _up = {0.0, 0.0, 1.0};
   size_t _up_index = 2;
-  double _ground = 0;
   int _width = 1;
   int _height = 1;
 };

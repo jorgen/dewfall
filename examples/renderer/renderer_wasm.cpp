@@ -433,13 +433,17 @@ public:
   void setUpAxis(int axis)
   {
     _view->set_up_axis(axis);
-    dew_environment_data_source_set_up_axis(_environment, _view->up().data());
-    dew_environment_data_source_set_ground_z(_environment, _view->ground());
     mark_dirty();
   }
   void setShowPlane(bool show)
   {
     _show_plane = show;
+    mark_dirty();
+  }
+  // Turn the sky and the ground with the plane the camera orbits in, rather than keep them on the up axis.
+  void setSkyFollowsPlane(bool follow)
+  {
+    _sky_follows_plane = follow;
     mark_dirty();
   }
   void orbitArea(double left, double top, double right, double bottom)
@@ -492,7 +496,8 @@ private:
   }
 
   // Per-frame overlay upkeep (mirrors the desktop example): keep the gizmo + origin anchor on the current
-  // orbit center, and lower the ground plane as deeper geometry streams in.
+  // orbit center, and point the sky the way the up axis or the orbit plane has it, with the ground below every point
+  // that has been loaded.
   void update_overlays()
   {
     if (auto center = _view->orbit_center())
@@ -506,8 +511,14 @@ private:
     {
       double tmin[3], tmax[3];
       dew_converter_data_source_get_tight_aabb(_cds, tmin, tmax);
-      if (_view->lower_ground(tmin, tmax))
-        dew_environment_data_source_set_ground_z(_environment, _view->ground());
+      _view->include(tmin, tmax);
+      const sky_t sky = _view->sky(_sky_follows_plane);
+      if (sky != _sky)
+      {
+        dew_environment_data_source_set_up_axis(_environment, sky.up.data());
+        dew_environment_data_source_set_ground_z(_environment, sky.ground);
+        _sky = sky;
+      }
     }
   }
 
@@ -532,6 +543,9 @@ private:
   dew_origin_anchor_data_source_t *_origin_anchor = nullptr;
   bool _render_points = true;
   bool _show_plane = false;
+  bool _sky_follows_plane = false;
+  // What the environment was told last.
+  std::optional<sky_t> _sky;
   std::optional<area_t> _orbit_area;
   int _frames = 0;
   long _frames_per_second = 0;
@@ -616,7 +630,7 @@ renderer_wasm_t *create_renderer(std::string canvas_selector, std::string url, s
   std::memcpy(aabb.min, r->_aabb_min, 3 * sizeof(double));
   std::memcpy(aabb.max, r->_aabb_max, 3 * sizeof(double));
   r->_view->show(aabb, k_default_up_axis);
-  r->_environment = dew_environment_data_source_create(r->_renderer, r->_view->ground(), r->_view->grid_size());
+  r->_environment = dew_environment_data_source_create(r->_renderer, 0.0, r->_view->grid_size());
   dew_renderer_add_data_source(r->_renderer, dew_environment_data_source_get(r->_environment));
 
   dew_renderer_add_data_source(r->_renderer, dew_converter_data_source_get(r->_cds));
@@ -656,6 +670,7 @@ EMSCRIPTEN_BINDINGS(dew_render)
     .function("setView", &renderer_wasm_t::setView)
     .function("setUpAxis", &renderer_wasm_t::setUpAxis)
     .function("setShowPlane", &renderer_wasm_t::setShowPlane)
+    .function("setSkyFollowsPlane", &renderer_wasm_t::setSkyFollowsPlane)
     .function("orbitArea", &renderer_wasm_t::orbitArea)
     .function("levelPlane", &renderer_wasm_t::levelPlane)
     .function("flipPlane", &renderer_wasm_t::flipPlane)

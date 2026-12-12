@@ -111,6 +111,8 @@ export interface Renderer {
   setUpAxis(axis: number): void;
   /** Show the plane the camera orbits in. */
   setShowPlane(show: boolean): void;
+  /** Turn the sky and the ground with the plane the camera orbits in, rather than keep them on the up axis. */
+  setSkyFollowsPlane(follow: boolean): void;
   /** Orbit in the average plane of the points seen in an area, in fractions of the canvas from its top left. */
   orbitArea(left: number, top: number, right: number, bottom: number): void;
   /** Orbit in the level plane again, around the same center. */

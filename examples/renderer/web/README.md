@@ -64,7 +64,7 @@ The link adds these to the query above:
 | `mode` | `orbit` or `fps` |
 | `axis` | the up axis, counted from 0 in the order of the list: `+X`, `-X`, `+Y`, `-Y`, `+Z`, `-Z` |
 | `eye`, `target`, `up` | three numbers each, in the dataset's units: where the camera is, the point it orbits (in FPS, a point straight ahead), and the normal of the plane it orbits in (in FPS, up on the screen) |
-| `plane`, `points`, `virtual`, `boxes` | `1` or `0`: Camera plane, Render points, Virtual subnodes, Show bounding boxes |
+| `plane`, `sky`, `points`, `virtual`, `boxes` | `1` or `0`: Camera plane, Sky follows the plane, Render points, Virtual subnodes, Show bounding boxes |
 | `attribute` | the attribute that colors the points |
 | `size`, `lod`, `threshold`, `density` | Point world size, LOD scale base, Screen fraction threshold, Render density |
 | `spacing` | Least spacing; Limit point spacing is on when it is there |
@@ -89,7 +89,8 @@ The panel has the same view controls as the desktop viewer (`renderer_example`),
 | Q, E | | move down, up |
 
 With **Camera plane** on, **Select area** takes the next drag as a rectangle and orbits in the average plane of
-the points in it. Escape calls it off.
+the points in it. Escape calls it off. **Sky follows the plane** turns the sky and the ground grid with the plane
+the camera orbits in, so that the plane is level with the horizon; off, they stay on the up axis.
 
 ## CORS
 

@@ -58,6 +58,8 @@ export interface ViewControls {
   upAxis: number;
   /** Show the plane the camera orbits in, and the controls that turn it. */
   showPlane: boolean;
+  /** Turn the sky and the ground with the plane the camera orbits in. */
+  skyFollowsPlane: boolean;
   renderPoints: boolean;
   /** Point splat world size. */
   pointSize: number;
@@ -93,6 +95,7 @@ export const DEFAULT_CONTROLS: ViewControls = {
   orbiting: true,
   upAxis: 4,
   showPlane: false,
+  skyFollowsPlane: false,
   renderPoints: true,
   pointSize: 0.05,
   lodScaleBase: 1.1,
@@ -122,6 +125,7 @@ const APPLY: { [K in keyof ViewControls]: (r: Renderer, c: ViewControls) => void
   upAxis: (r, c) => r.setUpAxis(c.upAxis),
   orbiting: (r, c) => r.setOrbiting(c.orbiting),
   showPlane: (r, c) => r.setShowPlane(c.showPlane),
+  skyFollowsPlane: (r, c) => r.setSkyFollowsPlane(c.skyFollowsPlane),
   renderPoints: (r, c) => r.setRenderPoints(c.renderPoints),
   pointSize: (r, c) => r.setPointSize(c.pointSize),
   lodScaleBase: (r, c) => r.setLodScaleBase(c.lodScaleBase),

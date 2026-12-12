@@ -40,6 +40,7 @@ export function viewLink(
     ['target', triple(camera.target, 12)],
     ['up', triple(camera.up, 9)],
     ['plane', flag(controls.showPlane)],
+    ['sky', flag(controls.skyFollowsPlane)],
     ['points', flag(controls.renderPoints)],
   );
   if (attribute) entries.push(['attribute', attribute]);
@@ -92,6 +93,7 @@ export function linkedView(params: URLSearchParams): { view: LinkedView; ignored
     read('axis', (text) => (/^[0-9]$/.test(text) && Number(text) < UP_AXES.length ? Number(text) : undefined)),
   );
   set('showPlane', read('plane', onOrOff));
+  set('skyFollowsPlane', read('sky', onOrOff));
   set('renderPoints', read('points', onOrOff));
   set('pointSize', read('size', within(CONTROL_RANGES.pointSize)));
   set('lodScaleBase', read('lod', within(CONTROL_RANGES.lodScaleBase)));

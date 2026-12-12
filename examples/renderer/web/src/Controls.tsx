@@ -227,6 +227,7 @@ export function Controls({ renderer, connection }: { renderer: RendererState; co
                 Flip
               </button>
             </div>
+            <Checkbox label="Sky follows the plane" {...check('skyFollowsPlane')} />
             {picking ? (
               <p className="controls__hint">Drag a rectangle over the points to orbit in their average plane.</p>
             ) : (

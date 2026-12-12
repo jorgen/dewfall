@@ -169,6 +169,8 @@ struct settings_t
   bool arcball = true;
   // Show the plane the arcball orbits in, and the controls that turn it.
   bool show_plane = false;
+  // Turn the sky and the ground with the plane the arcball orbits in, rather than keep them on the up axis.
+  bool sky_follows_plane = false;
   bool render_points = true;
   int attribute = 0;
   float screen_fraction_threshold = 0.65f;
@@ -389,6 +391,7 @@ public:
     apply_settings();
     if (const auto area = std::exchange(_orbit_area, std::nullopt); area && _applied.render_points)
       _view.orbit_points_in(*area, *_gl);
+    update_sky();
 
     if (auto center = _view.orbit_center())
     {
@@ -403,13 +406,6 @@ public:
     if (_applied.show_plane)
       _view.draw_plane(*_gl);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
-
-    {
-      double tight_min[3], tight_max[3];
-      dew_converter_data_source_get_tight_aabb(_points.handle(), tight_min, tight_max);
-      if (_view.lower_ground(tight_min, tight_max) && _environment)
-        dew_environment_data_source_set_ground_z(_environment.handle(), _view.ground());
-    }
 
     _stats.point_spacing = dew_converter_data_source_get_min_point_spacing(_points.handle());
     _stats.points_rendered = _applied.render_points ? dew_converter_data_source_get_points_rendered(_points.handle()) : 0;
@@ -624,10 +620,11 @@ private:
 
     wanted.min_point_spacing = float(diagonal(aabb) / 2000.0);
 
-    if (auto environment = dewpp::environment_data_source_t::create(_renderer, _view.ground(), _view.grid_size()))
+    if (auto environment = dewpp::environment_data_source_t::create(_renderer, 0.0, _view.grid_size()))
     {
+      // update_sky() points it the right way before it is drawn.
       _environment = std::move(*environment);
-      dew_environment_data_source_set_up_axis(_environment.handle(), _view.up().data());
+      _sky.reset();
     }
     else
       fmt::print(stderr, "Could not create the environment data source\n");
@@ -677,14 +674,21 @@ private:
     return true;
   }
 
-  void apply_up_axis()
+  // The sky and the ground follow the up axis, or the plane the camera orbits in, and go below every point that has
+  // been loaded.
+  void update_sky()
   {
-    _view.set_up_axis(wanted.up_axis);
-    if (_environment)
-    {
-      dew_environment_data_source_set_up_axis(_environment.handle(), _view.up().data());
-      dew_environment_data_source_set_ground_z(_environment.handle(), _view.ground());
-    }
+    if (!_environment)
+      return;
+    double tight_min[3], tight_max[3];
+    dew_converter_data_source_get_tight_aabb(_points.handle(), tight_min, tight_max);
+    _view.include(tight_min, tight_max);
+    const sky_t sky = _view.sky(_applied.sky_follows_plane);
+    if (sky == _sky)
+      return;
+    dew_environment_data_source_set_up_axis(_environment.handle(), sky.up.data());
+    dew_environment_data_source_set_ground_z(_environment.handle(), sky.ground);
+    _sky = sky;
   }
 
   void apply_settings()
@@ -693,7 +697,7 @@ private:
       return;
     auto *source = _points.handle();
     if (wanted.up_axis != _applied.up_axis)
-      apply_up_axis();
+      _view.set_up_axis(wanted.up_axis);
     _view.set_orbiting(wanted.arcball);
     if (wanted.render_points != _applied.render_points)
     {
@@ -747,6 +751,8 @@ private:
   std::unique_ptr<ply_import_t> _shown_import;
   dewpp::converter_data_source_t _points;
   dewpp::environment_data_source_t _environment;
+  // What the environment was told last.
+  std::optional<sky_t> _sky;
   dewpp::axis_gizmo_data_source_t _axis_gizmo;
   dewpp::origin_anchor_data_source_t _origin_anchor;
 
@@ -1022,6 +1028,7 @@ public:
           buttons.push_back(button(_level, {.label = "Level"}));
           buttons.push_back(button(_flip, {.label = "Flip"}));
           rows.push_back(flow(std::move(buttons), room));
+          rows.push_back(ui::mount(_sky_follows_plane, {.label = "Sky follows the plane", .checked = now.sky_follows_plane}));
           if (_viewer->picking)
             rows.push_back(ui::label({.text = wrapped("Drag a rectangle over the points to orbit in their average plane.", wrap), .muted = true}));
           else if (!view.orbit_error().empty())
@@ -1144,7 +1151,7 @@ public:
     auto preset_sources = _presets | std::views::transform([](ui::button_t &button) -> ui::pressable_t & { return button.press; });
     auto preset_presses = ui::subscribe<ui::press_event_t>(preset_sources);
     auto presses = ui::subscribe<ui::press_event_t>(_open_other.press, _browse.press, _open.press, _cancel.press, _arcball.press, _fps.press, _reset_view.press, _pick_area.press, _level.press, _flip.press);
-    auto toggles = ui::subscribe<ui::toggle_event_t>(_show_plane.changed, _render_points.changed, _limit_spacing.changed, _virtual_subnodes.changed, _bounding_boxes.changed, _debug_transitions.changed, _timings.changed);
+    auto toggles = ui::subscribe<ui::toggle_event_t>(_show_plane.changed, _sky_follows_plane.changed, _render_points.changed, _limit_spacing.changed, _virtual_subnodes.changed, _bounding_boxes.changed, _debug_transitions.changed, _timings.changed);
     auto selections = ui::subscribe<ui::select_event_t>(_attribute.changed, _up_axis.changed);
     auto slides = ui::subscribe<slide_event_t>(_threshold.changed, _density.changed, _spacing.changed, _budget.changed, _memory_budget.changed, _upload_budget.changed, _in_flight.changed, _point_size.changed, _lod_base.changed);
     auto edits = ui::subscribe<ui::line_edit_event_t>(_url_edit.changed, _connection_edit.changed);
@@ -1215,6 +1222,8 @@ public:
           wanted.show_plane = toggle.checked;
           _viewer->picking = false;
         }
+        else if (toggle.source == &_sky_follows_plane)
+          wanted.sky_follows_plane = toggle.checked;
         else if (toggle.source == &_render_points)
           wanted.render_points = toggle.checked;
         else if (toggle.source == &_limit_spacing)
@@ -1313,7 +1322,7 @@ private:
   std::array<ui::button_t, k_public_datasets.size()> _presets;
   ui::button_t _open_other, _browse, _open, _cancel, _arcball, _fps, _reset_view, _pick_area, _level, _flip;
   ui::line_edit_t _url_edit, _connection_edit;
-  ui::checkbox_t _show_plane, _render_points, _limit_spacing, _virtual_subnodes, _bounding_boxes, _debug_transitions, _timings;
+  ui::checkbox_t _show_plane, _sky_follows_plane, _render_points, _limit_spacing, _virtual_subnodes, _bounding_boxes, _debug_transitions, _timings;
   ui::combobox_t _attribute, _up_axis;
   slider_t _threshold, _density, _spacing, _budget, _memory_budget, _upload_budget, _in_flight, _point_size, _lod_base;
 };
