@@ -23,7 +23,9 @@
 
 #include <algorithm>
 #include <cstring>
-#include <future>
+#include <functional>
+
+#include <vio/operation/work.h>
 
 namespace dew::access
 {
@@ -69,9 +71,9 @@ position_format_t to_internal(dew_position_format_t f)
 // position blob plus each requested attribute, decode, optionally clip, and append to the
 // concatenated output buffers.
 //
-// Runs as a coroutine on the dataset's own loop, so the caller's thread is never blocked. Reads are
-// still issued one at a time -- overlapping them is the next step, and this one only has to prove
-// the suspend/resume path against results that must not change.
+// Runs as a coroutine on the dataset's own loop, so the caller's thread is never blocked -- and it
+// never blocks the loop either, since every other request shares it. Decompression and decoding happen
+// on the pool.
 vio::task_t<bool> run_region_request(dataset_impl_t &dataset, const region_job_t &spec, request_impl_t &request)
 {
   region_query_t query;
@@ -167,12 +169,51 @@ vio::task_t<bool> run_region_request(dataset_impl_t &dataset, const region_job_t
     dew_error_t error;
   };
 
-  // One node's reads, issued but not yet awaited.
+  // A blob this request needs: already decompressed in the cache, or a read of the bytes as stored.
+  struct blob_source_t
+  {
+    cache_key_t key{};
+    std::shared_ptr<read_request_t> read;
+    decompressed_cache_value_t plain{};
+
+    [[nodiscard]] bool present() const { return read || plain.data; }
+    // On the pool. The reader would decompress a blob it had to fetch on its one loop, a blob at a time.
+    dew_error_t unpack(dataset_impl_t &ds)
+    {
+      if (plain.data)
+        return {};
+      if (read->error.code != 0)
+        return read->error;
+      const auto &stored = read->buffer_info;
+      if (!has_compression_magic(stored.data, uint32_t(stored.size)))
+      {
+        plain = {read->buffer, uint32_t(stored.size)};
+        return {};
+      }
+      auto result = decompress_any(stored.data, uint32_t(stored.size));
+      if (result.error.code != 0)
+        return result.error;
+      plain = {std::move(result.data), result.size};
+      ds.decompressed.put(key, plain, plain.size);
+      return {};
+    }
+  };
+  const auto fetch = [&dataset](const storage_location_t &location) {
+    blob_source_t blob;
+    blob.key = {location.file_id, location.offset};
+    if (auto cached = dataset.decompressed.get(blob.key))
+      blob.plain = std::move(*cached);
+    else
+      blob.read = dataset.reader->read(location, read_options_t{true, false, {}});
+    return blob;
+  };
+
+  // One node's blobs, asked for but not yet awaited.
   struct pending_node_t
   {
     const region_node_t *node = nullptr;
-    std::shared_ptr<read_request_t> position;
-    std::vector<std::shared_ptr<read_request_t>> attributes; // null where the node lacks it
+    blob_source_t position;
+    std::vector<blob_source_t> attributes; // not present where the node lacks it
   };
 
   auto &loop = dataset.loop_thread.event_loop();
@@ -208,7 +249,7 @@ vio::task_t<bool> run_region_request(dataset_impl_t &dataset, const region_job_t
       const auto position_location = tree->storage_map.location(node.input_id, 0);
       if (position_location.size == 0)
         continue; // absent slot; offset == 0 is a VALID location, so never test that
-      entry.position = dataset.reader->read(position_location, read_options_t{false, true, {}});
+      entry.position = fetch(position_location);
 
       entry.attributes.resize(attribute_count);
       for (uint32_t a = 0; a < attribute_count; a++)
@@ -221,7 +262,7 @@ vio::task_t<bool> run_region_request(dataset_impl_t &dataset, const region_job_t
         const auto location = tree->storage_map.location(node.input_id, index.index);
         if (location.size == 0)
           continue;
-        entry.attributes[a] = dataset.reader->read(location, read_options_t{false, true, {}});
+        entry.attributes[a] = fetch(location);
       }
       pending.push_back(std::move(entry));
     }
@@ -229,80 +270,101 @@ vio::task_t<bool> run_region_request(dataset_impl_t &dataset, const region_job_t
     // ---- await: they were all issued together, so the later ones are usually already done.
     for (auto &entry : pending)
     {
-      co_await entry.position->await_on(loop);
+      if (entry.position.read)
+        co_await entry.position.read->await_on(loop);
       for (auto &attribute : entry.attributes)
       {
-        if (attribute)
-          co_await attribute->await_on(loop);
+        if (attribute.read)
+          co_await attribute.read->await_on(loop);
       }
     }
+    if (dataset.closing)
+      co_return false;
 
-    // ---- decode: pure CPU, so hop it to the pool. Under wasm the pool has no workers and runs the
-    // job inline, which must be equally correct.
+    // ---- decode: pure CPU, so hop it to the pool, and AWAIT it there. Under wasm the pool has no
+    // workers and runs the job inline, which must be equally correct.
     std::vector<node_stage_t> stages(pending.size());
-    std::vector<std::future<void>> jobs;
+    std::vector<std::function<std::expected<void, vio::error_t>()>> jobs;
     jobs.reserve(pending.size());
     for (size_t i = 0; i < pending.size(); i++)
     {
       auto *entry = &pending[i];
       auto *stage = &stages[i];
-      jobs.push_back(dataset.pool.enqueue([entry, stage, &dataset, &request, &spec, position_format, position_stride_bytes, attribute_count, &query]() {
+      jobs.emplace_back([entry, stage, &dataset, &request, &spec, position_format, position_stride_bytes, attribute_count, &query]() -> std::expected<void, vio::error_t> {
         stage->node = entry->node;
-        if (entry->position->error.code != 0)
-        {
-          stage->error = entry->position->error;
-          return;
-        }
+        stage->error = entry->position.unpack(dataset);
+        if (stage->error.code != 0)
+          return {};
         storage_header_t header;
         dew_blob_t point_data;
         dew_error_t split_error;
-        if (!deserialize_points(entry->position->buffer_info, header, point_data, split_error))
+        if (!deserialize_points(dew_blob_t(entry->position.plain.data.get(), entry->position.plain.size), header, point_data, split_error))
         {
           stage->error = split_error;
-          return;
+          return {};
         }
         const uint32_t offset = entry->node->offset_in_subset.data;
         const uint32_t count = entry->node->point_count.data;
         if (uint64_t(offset) + count > header.point_count)
-          return; // subset does not fit the stored unit; skip rather than read out of bounds
+          return {}; // subset does not fit the stored unit; skip rather than read out of bounds
 
         const uint32_t src_stride = uint32_t(size_for_format(header.point_format.type, header.point_format.components));
         const auto *src = static_cast<const uint8_t *>(point_data.data) + uint64_t(offset) * src_stride;
+        const auto &config = dataset.registry().tree_config;
 
-        stage->positions.resize(size_t(count) * position_stride_bytes);
-        if (!decode_positions(src, count * src_stride, count, header.point_format, header.morton_min, header.lod_span, dataset.registry().tree_config, position_format, stage->positions.data(),
-                              uint64_t(count) * position_stride_bytes, stage->origin))
+        const bool clip = spec.clip_mode == dew_clip_point && !query.whole_dataset && !entry->node->fully_inside;
+        std::vector<point_run_t> runs{{0, count}};
+        uint32_t taken = count;
+        if (clip && uint64_t(offset + count) * src_stride <= point_data.size)
+          taken = select_runs(src, count, header.point_format, header.morton_min, header.lod_span, config, spec.box_min, spec.box_max, runs);
+
+        stage->positions.resize(size_t(taken) * position_stride_bytes);
+        uint64_t written = 0;
+        for (const auto &run : runs)
         {
-          // Named, because "failed to decode node positions" with no context is unactionable on a
-          // dataset with tens of thousands of nodes. The only way this fires is an unrecognised
-          // point_format in the deserialised header -- i.e. slot 0 did not read back as a positions
-          // blob -- so say which node and what was actually found there.
-          stage->error = {1, fmt::format("failed to decode positions for node tree {} level {} index {}: point_format type {} components {}, {} points, subset offset {} count {}",
-                                         stage->node->tree_id.data, stage->node->level, stage->node->index, int(header.point_format.type), int(header.point_format.components), header.point_count, offset,
-                                         count)};
-          return;
+          if (!decode_positions(src + uint64_t(run.first) * src_stride, run.count * src_stride, run.count, header.point_format, header.morton_min, header.lod_span, config, position_format,
+                                stage->positions.data() + written * position_stride_bytes, uint64_t(run.count) * position_stride_bytes, stage->origin))
+          {
+            // Named, because "failed to decode node positions" with no context is unactionable on a
+            // dataset with tens of thousands of nodes. The only way this fires is an unrecognised
+            // point_format in the deserialised header -- i.e. slot 0 did not read back as a positions
+            // blob -- so say which node and what was actually found there.
+            stage->error = {1, fmt::format("failed to decode positions for node tree {} level {} index {}: point_format type {} components {}, {} points, subset offset {} count {}",
+                                           stage->node->tree_id.data, stage->node->level, stage->node->index, int(header.point_format.type), int(header.point_format.components), header.point_count,
+                                           offset, count)};
+            return {};
+          }
+          written += run.count;
         }
 
         stage->attributes.resize(attribute_count);
         std::vector<attribute_span_t> spans(attribute_count, attribute_span_t{nullptr, 0});
-        for (uint32_t a = 0; a < attribute_count; a++)
+        for (uint32_t a = 0; a < attribute_count && taken > 0; a++)
         {
           const uint32_t stride = request.buffers[a + 1].stride;
           if (stride == 0)
             continue;
           // Zero-filled by default, so a node lacking the attribute still contributes its full share
           // and every buffer stays aligned with the positions.
-          stage->attributes[a].assign(size_t(count) * stride, uint8_t(0));
+          stage->attributes[a].assign(size_t(taken) * stride, uint8_t(0));
           auto &source = entry->attributes[a];
-          if (source && source->error.code == 0 && uint64_t(offset + count) * stride <= source->buffer_info.size)
-            memcpy(stage->attributes[a].data(), static_cast<const uint8_t *>(source->buffer_info.data) + uint64_t(offset) * stride, size_t(count) * stride);
+          if (source.present() && source.unpack(dataset).code == 0 && uint64_t(offset + count) * stride <= source.plain.size)
+          {
+            const auto *from = source.plain.data.get() + uint64_t(offset) * stride;
+            auto *to = stage->attributes[a].data();
+            for (const auto &run : runs)
+            {
+              memcpy(to, from + uint64_t(run.first) * stride, size_t(run.count) * stride);
+              to += size_t(run.count) * stride;
+            }
+          }
           spans[a] = attribute_span_t{stage->attributes[a].data(), stride};
         }
 
-        uint32_t kept = count;
-        if (spec.clip_mode == dew_clip_point && !query.whole_dataset && !entry->node->fully_inside)
+        uint32_t kept = taken;
+        if (clip && taken > 0)
         {
-          kept = clip_to_box(stage->positions.data(), position_format, stage->origin, dataset.registry().tree_config.scale, count, spec.box_min, spec.box_max, spans.data(), attribute_count);
+          kept = clip_to_box(stage->positions.data(), position_format, stage->origin, config.scale, taken, spec.box_min, spec.box_max, spans.data(), attribute_count);
           stage->positions.resize(size_t(kept) * position_stride_bytes);
           for (uint32_t a = 0; a < attribute_count; a++)
           {
@@ -313,10 +375,10 @@ vio::task_t<bool> run_region_request(dataset_impl_t &dataset, const region_job_t
         }
         stage->kept = kept;
         stage->valid = true;
-      }));
+        return {};
+      });
     }
-    for (auto &job : jobs)
-      job.get();
+    (void)co_await vio::schedule_work(loop, dataset.pool, std::move(jobs));
 
     // ---- append in WALK ORDER, on this loop. Output is therefore identical no matter how many
     // decode threads ran, which is what makes the result reproducible.

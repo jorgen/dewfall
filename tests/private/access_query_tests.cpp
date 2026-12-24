@@ -329,6 +329,188 @@ TEST_CASE("access: point clipping returns only the points inside the box")
   dew_request_release(request);
 }
 
+// Sorted codes of one width, a box, and the points clip_to_box keeps of everything: searching must lead
+// to the same points in the same order, whatever the width of the codes and wherever the box lies.
+template <typename MORTON_T>
+static void check_runs(dew_type_t type, int lod_span, uint32_t seed)
+{
+  using namespace dew::access;
+  tree_config_t config;
+  config.scale = 0.001;
+  config.offset[0] = config.offset[1] = config.offset[2] = -100.0;
+
+  uint64_t state = seed * 7919 + 17;
+  const auto next = [&state]() {
+    state ^= state << 13;
+    state ^= state >> 7;
+    state ^= state << 17;
+    return state;
+  };
+  const uint64_t size = uint64_t(1) << (lod_span + 1);
+  const uint64_t cell[3] = {size * 3, size * 5, size * 2};
+  morton::morton192_t header_min;
+  morton::encode(cell, header_min);
+
+  // Half of it along a sloping plane, as ground is, and a few points many times over.
+  std::vector<morton::morton192_t> world(5000);
+  for (size_t i = 0; i < world.size(); i++)
+  {
+    uint64_t p[3] = {next() % size, next() % size, next() % size};
+    if (i % 2)
+      p[2] = (p[0] + p[1]) / 2;
+    if (i % 100 == 3)
+      p[0] = p[1] = p[2] = size / 2;
+    for (int c = 0; c < 3; c++)
+      p[c] += cell[c];
+    morton::encode(p, world[i]);
+  }
+  std::sort(world.begin(), world.end(), [](const auto &a, const auto &b) { return a < b; });
+  std::vector<MORTON_T> codes(world.size());
+  for (size_t i = 0; i < world.size(); i++)
+    morton::morton_downcast(world[i], codes[i]);
+
+  const point_format_t format{type, dew_components_1};
+  const uint32_t count = uint32_t(codes.size());
+  std::vector<double> all(size_t(count) * 3);
+  double origin[3];
+  REQUIRE(decode_positions(codes.data(), count * uint32_t(sizeof(MORTON_T)), count, format, header_min, lod_span, config, position_format_t::r64_absolute, all.data(), all.size() * 8, origin));
+
+  uint64_t selected = 0;
+  uint64_t inside = 0;
+  for (int round = 0; round < 60; round++)
+  {
+    double lo[3];
+    double hi[3];
+    for (int c = 0; c < 3; c++)
+    {
+      const double from = double(cell[c]) + double(next() % (size + size / 2)) - double(size / 4);
+      const double wide = double(next() % size) / (1 + round % 8);
+      lo[c] = from * config.scale + config.offset[c];
+      hi[c] = (from + wide) * config.scale + config.offset[c];
+    }
+    if (round % 5 == 4) // a tile of a map: all heights
+    {
+      lo[2] = -1e30;
+      hi[2] = 1e30;
+    }
+    std::vector<double> expected;
+    for (uint32_t i = 0; i < count; i++)
+    {
+      const double *p = &all[size_t(i) * 3];
+      if (p[0] >= lo[0] && p[0] <= hi[0] && p[1] >= lo[1] && p[1] <= hi[1] && p[2] >= lo[2] && p[2] <= hi[2])
+        expected.insert(expected.end(), p, p + 3);
+    }
+
+    std::vector<point_run_t> runs;
+    const uint32_t total = select_runs(codes.data(), count, format, header_min, lod_span, config, lo, hi, runs);
+    std::vector<double> found;
+    uint32_t sum = 0;
+    uint32_t after = 0;
+    for (const auto &run : runs)
+    {
+      REQUIRE(run.count > 0);
+      REQUIRE(run.first >= after);
+      REQUIRE(run.first + run.count <= count);
+      after = run.first + run.count;
+      sum += run.count;
+      found.insert(found.end(), all.begin() + size_t(run.first) * 3, all.begin() + size_t(after) * 3);
+    }
+    REQUIRE(sum == total);
+    const uint32_t kept = clip_to_box(found.data(), position_format_t::r64_absolute, origin, config.scale, total, lo, hi, nullptr, 0);
+    found.resize(size_t(kept) * 3);
+    REQUIRE(found == expected);
+    selected += total;
+    inside += kept;
+  }
+  // And it has to have been worth it: far fewer than everything, every time.
+  CHECK(selected < uint64_t(count) * 60 / 2);
+  CHECK(inside > 0);
+}
+
+TEST_CASE("access: a box in sorted codes is found by searching, for every width of code")
+{
+  using namespace dew::core;
+  for (uint32_t seed = 1; seed <= 4; seed++)
+  {
+    check_runs<morton::morton32_t>(dew_type_m32, 9, seed);
+    check_runs<morton::morton64_t>(dew_type_m64, 12, seed);
+    check_runs<morton::morton64_t>(dew_type_m64, 19, seed);
+    check_runs<morton::morton128_t>(dew_type_m128, 26, seed);
+    check_runs<morton::morton192_t>(dew_type_m192, 26, seed);
+  }
+}
+
+TEST_CASE("access: many overlapping requests at once each get their own box")
+{
+  dataset_handle_t dataset(k_path);
+  REQUIRE(dataset.handle != nullptr);
+  struct one_t
+  {
+    dew_request_t *request;
+    int from[3];
+    int size;
+  };
+  std::vector<one_t> all;
+  const char *names[1] = {DEW_ATTRIBUTE_INTENSITY};
+  for (int i = 0; i < 48; i++)
+  {
+    one_t one{nullptr, {i % 13, (i * 5) % 14, (i * 7) % 15}, 3 + i % 6};
+    dew_region_request_t spec{};
+    for (int c = 0; c < 3; c++)
+    {
+      spec.aabb_min[c] = one.from[c] - 0.25;
+      spec.aabb_max[c] = one.from[c] + one.size - 1 + 0.25;
+    }
+    spec.lod_mode = dew_lod_full;
+    spec.position_format = dew_position_r64_absolute;
+    spec.clip_mode = dew_clip_point;
+    spec.attribute_names = names;
+    spec.attribute_count = 1;
+    one.request = dew_dataset_request_region(dataset.handle, &spec, nullptr);
+    REQUIRE(one.request != nullptr);
+    all.push_back(one);
+  }
+  for (auto &one : all)
+  {
+    REQUIRE(dew_request_wait(one.request, -1) == dew_request_completed);
+    dew_request_result_t result{};
+    REQUIRE(dew_request_get_result(one.request, &result) == 1);
+    REQUIRE(result.point_count == uint64_t(one.size * one.size * one.size));
+    const auto *positions = static_cast<const double *>(result.buffers[0].data);
+    const auto *intensity = static_cast<const uint16_t *>(result.buffers[1].data);
+    for (uint64_t i = 0; i < result.point_count; i++)
+      REQUIRE(int(intensity[i]) == int(std::lround(positions[i * 3])) + int(std::lround(positions[i * 3 + 1])) * 8);
+    dew_request_release(one.request);
+  }
+}
+
+TEST_CASE("access: a dataset closes with requests at every stage of their work")
+{
+  for (int round = 0; round < 40; round++)
+  {
+    dataset_handle_t dataset(k_path);
+    REQUIRE(dataset.handle != nullptr);
+    std::vector<dew_request_t *> requests;
+    for (int i = 0; i < 12; i++)
+    {
+      dew_region_request_t spec{};
+      for (int c = 0; c < 3; c++)
+      {
+        spec.aabb_min[c] = -1;
+        spec.aabb_max[c] = 10 + i;
+      }
+      spec.lod_mode = dew_lod_full;
+      spec.position_format = dew_position_r64_absolute;
+      spec.clip_mode = dew_clip_point;
+      requests.push_back(dew_dataset_request_region(dataset.handle, &spec, nullptr));
+    }
+    if (round % 4)
+      (void)dew_request_wait(requests[size_t(round % 12)], round % 4 - 1);
+    for (auto *request : requests)
+      dew_request_release(request);
+  }
+}
+
 TEST_CASE("access: node-granular clipping is a superset of point clipping")
 {
   dataset_handle_t dataset(k_path);

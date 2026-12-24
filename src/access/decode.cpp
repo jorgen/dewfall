@@ -21,7 +21,10 @@
 #include "format_util.hpp"
 #include "morton_tree_coordinate_transform.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <cstring>
+#include <type_traits>
 
 namespace dew::access
 {
@@ -48,7 +51,139 @@ void decode_one(const void *src, uint32_t index, const morton::morton192_t &cell
   morton::decode(world, grid);
 }
 
+// Below this many points a run is kept without looking closer: decoding them costs less than searching.
+constexpr uint32_t k_smallest_split = 64;
+
+template <typename MORTON_T>
+struct run_selector_t
+{
+  const MORTON_T *codes;
+  morton::morton192_t cell_min;
+  uint64_t lo[3];
+  uint64_t hi[3];
+  std::vector<point_run_t> &out;
+
+  morton::morton192_t at(uint32_t i) const
+  {
+    if constexpr (std::is_same_v<MORTON_T, morton::morton192_t>)
+      return codes[i];
+    else
+    {
+      morton::morton192_t world;
+      morton::morton_upcast(codes[i], cell_min, world);
+      return world;
+    }
+  }
+
+  void keep(uint32_t begin, uint32_t end)
+  {
+    if (!out.empty() && out.back().first + out.back().count == begin)
+      out.back().count += end - begin;
+    else
+      out.push_back({begin, end - begin});
+  }
+
+  // Codes that agree on every bit above `bit` fill a box whose corners are the code with the rest of
+  // its bits all zero and all one. The first and last of a sorted run give that bit, so the box shrinks
+  // to the points as the run is split, and empty space costs nothing. At most 192 deep.
+  void select(uint32_t begin, uint32_t end) // NOLINT(*-no-recursion)
+  {
+    const auto first = at(begin);
+    const auto last = at(end - 1);
+    const auto differ = morton::morton_xor(first, last);
+    morton::morton192_t below = {};   // the bits under the highest that differs
+    morton::morton192_t up_to = {};   // and that bit with them
+    if (!morton::morton_is_null(differ))
+    {
+      const int bit = morton::morton_msb(differ);
+      const int word = bit / 64;
+      for (int i = 0; i < word; i++)
+        below.data[i] = up_to.data[i] = ~uint64_t(0);
+      below.data[word] = (uint64_t(1) << (bit % 64)) - 1;
+      up_to.data[word] = below.data[word] | (uint64_t(1) << (bit % 64));
+    }
+    uint64_t from[3];
+    uint64_t to[3];
+    morton::decode(morton::morton_and(first, morton::morton_negate(up_to)), from);
+    morton::decode(morton::morton_or(first, up_to), to);
+    bool inside = true;
+    for (int c = 0; c < 3; c++)
+    {
+      if (from[c] > hi[c] || to[c] < lo[c])
+        return;
+      inside = inside && from[c] >= lo[c] && to[c] <= hi[c];
+    }
+    if (inside || end - begin <= k_smallest_split || morton::morton_is_null(differ))
+    {
+      keep(begin, end);
+      return;
+    }
+    const auto pivot = morton::morton_and(last, morton::morton_negate(below));
+    uint32_t low = begin;
+    uint32_t high = end;
+    while (low < high)
+    {
+      const uint32_t middle = low + (high - low) / 2;
+      if (at(middle) < pivot)
+        low = middle + 1;
+      else
+        high = middle;
+    }
+    select(begin, low);
+    select(low, end);
+  }
+};
+
 } // namespace
+
+uint32_t select_runs(const void *morton_data, uint32_t point_count, point_format_t format, const morton::morton192_t &header_min, int lod_span, const tree_config_t &tree_config, const double box_min[3],
+                     const double box_max[3], std::vector<point_run_t> &out)
+{
+  out.clear();
+  if (point_count == 0)
+    return 0;
+  const auto cell_min = morton::morton_and(header_min, morton::morton_negate(morton::morton_mask_create<uint64_t, 3>(lod_span)));
+
+  // The box in grid steps, a little too large: clip_to_box compares what decode_positions rounded, and a
+  // float relative to the node's origin is off by up to 2^-24 of the node's size. The comparisons are
+  // written so that a NaN bound is no bound, as it is there.
+  uint64_t lo[3];
+  uint64_t hi[3];
+  constexpr double most = 9.0e18; // a uint64_t holds it with room for the slack
+  const uint64_t slack = 2 + (uint64_t(1) << std::clamp(lod_span + 1 - 23, 0, 62));
+  for (int c = 0; c < 3; c++)
+  {
+    const double low = std::floor((box_min[c] - tree_config.offset[c]) / tree_config.scale);
+    const double high = std::ceil((box_max[c] - tree_config.offset[c]) / tree_config.scale);
+    const uint64_t from = low > 0 ? uint64_t(std::min(low, most)) : 0;
+    lo[c] = from > slack ? from - slack : 0;
+    hi[c] = high < most ? uint64_t(std::max(high, 0.0)) + slack : ~uint64_t(0);
+  }
+
+  const auto run = [&]<typename MORTON_T>(const MORTON_T *codes) { run_selector_t<MORTON_T>{codes, cell_min, {lo[0], lo[1], lo[2]}, {hi[0], hi[1], hi[2]}, out}.select(0, point_count); };
+  switch (format.type)
+  {
+  case dew_type_m32:
+    run(static_cast<const morton::morton32_t *>(morton_data));
+    break;
+  case dew_type_m64:
+    run(static_cast<const morton::morton64_t *>(morton_data));
+    break;
+  case dew_type_m128:
+    run(static_cast<const morton::morton128_t *>(morton_data));
+    break;
+  case dew_type_m192:
+    run(static_cast<const morton::morton192_t *>(morton_data));
+    break;
+  default:
+    out.push_back({0, point_count}); // decode_positions is the one to refuse it
+    break;
+  }
+  uint32_t total = 0;
+  for (const auto &r : out)
+    total += r.count;
+  return total;
+}
 
 bool decode_positions(const void *morton_data, uint32_t data_size, uint32_t point_count, point_format_t format, const morton::morton192_t &header_min, int lod_span, const tree_config_t &tree_config,
                       position_format_t out_format, void *dst, uint64_t dst_size, double origin_out[3])

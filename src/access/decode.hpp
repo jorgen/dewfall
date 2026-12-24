@@ -64,6 +64,23 @@ inline uint32_t position_stride(position_format_t format)
 bool decode_positions(const void *morton_data, uint32_t data_size, uint32_t point_count, point_format_t format, const morton::morton192_t &header_min, int lod_span, const tree_config_t &tree_config,
                       position_format_t out_format, void *dst, uint64_t dst_size, double origin_out[3]);
 
+// A run of points within a node.
+struct point_run_t
+{
+  uint32_t first;
+  uint32_t count;
+};
+
+// The runs of points that may lie in `box`, in order, for a node whose codes are SORTED -- which every
+// stored subset is, the sorter's, collapse's and the LOD generator's alike.
+//
+// A small box in a large node is the common case for a tiled reader, and there decoding the whole node
+// to throw most of it away was nearly all of a query's time. The answer is a superset, a few dozen
+// points too generous along the faces of the box: run clip_to_box over what is decoded. Returns the
+// number of points in the runs. False positives only, so this never changes what a query returns.
+uint32_t select_runs(const void *morton_data, uint32_t point_count, point_format_t format, const morton::morton192_t &header_min, int lod_span, const tree_config_t &tree_config, const double box_min[3],
+                     const double box_max[3], std::vector<point_run_t> &out);
+
 // Keep only the points whose world position falls inside `box`, compacting positions and every
 // attribute buffer in step. Returns the surviving count.
 //

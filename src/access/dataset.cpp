@@ -58,7 +58,7 @@ dataset_impl_t::dataset_impl_t(std::string a_url, std::string a_connection, cons
     return;
   }
   reader->set_read_cache_size(budgets.read_cache_bytes);
-  reader->set_decompressed_cache_size(budgets.decompressed_cache_bytes);
+  decompressed.set_max_bytes(budgets.decompressed_cache_bytes);
   // Loads run on the dataset's own loop, which is also where the walks happen -- that pairing is what
   // makes tree_set_t's residency checks lock-free.
   trees = std::make_unique<tree_set_t>(*reader, loop_thread.event_loop());
@@ -160,6 +160,9 @@ dataset_impl_t::~dataset_impl_t()
   for (auto &request : requests)
     request->cancel();
   requests.clear();
+  // A request resumes on the loop between its reads and its decoding, and enqueueing onto a pool that
+  // has been joined aborts the process. See loop_quiesce.hpp.
+  (void)run_on_loop_and_wait(loop_thread.event_loop(), [this]() { closing = true; });
   {
     std::unique_lock<std::mutex> lock(dispatch_mutex);
     awaiting_dispatch.clear();

@@ -93,6 +93,12 @@ struct dataset_impl_t
   derived_budgets_t budgets;
   uint32_t max_reads_in_flight = 16;
   std::unique_ptr<blob_reader_t> reader;
+  // Blobs as they are after decompression, for the neighbouring request that reads the same node next.
+  // The reader's own cache of these is only for callers that decompress inline; requests take the
+  // compressed bytes and decompress on the pool, so the budget meant for that cache is spent here.
+  lru_cache_t<cache_key_t, decompressed_cache_value_t, cache_key_hash_t> decompressed{0};
+  // Set on the dataset's loop, and read there: from then on no request may hand work to the pool.
+  bool closing = false;
   attributes_configs_t attributes;
   std::unique_ptr<tree_set_t> trees;
 
