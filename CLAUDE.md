@@ -25,8 +25,8 @@ Key targets:
   get contiguous per-attribute buffers back. Depends on `dew_core` only — no renderer.
 - `private_interface_unit_tests` — internal unit tests
 - `public_interface_unit_tests` — public API unit tests
-- `dew` — the dewfall CLI: `dew convert` (full LAS/LAZ/PLY converter), `dew add` (more input into a
-  finished local dataset), `dew info` (dataset stats),
+- `dew` — the dewfall CLI: `dew convert` (full LAS/LAZ/PLY converter, merges
+  `.dew` files too), `dew add -o <dataset>` (more input, or other datasets, into a finished local dataset), `dew info` (dataset stats),
   `dew extract` (octree inspection + attribute extraction), `dew copy` (dataset copy/migration,
   also migrates pre-rename magics), `dew laz` (LAS/LAZ header/VLR/point introspection),
   `dew query` (points inside a world-space box, as CSV or raw buffers)
@@ -143,6 +143,7 @@ Input Files → Reader (byte-targeted chunks, default 64 MiB / ≤8M pts)
 | `processor.hpp/cpp` | Central orchestrator. Event-driven threading with event pipes, thread pool, and 1GB read/sort memory budget for backpressure. |
 | `reader.hpp/cpp` | `get_data_worker_t` calls user's `convert_data` callback in chunks sized to `read_chunk_byte_target` (default 64 MiB, clamped to [node_point_limit, 8M] points). `sort_worker_t` takes unsorted output and feeds it to the sorter. |
 | `builtin_file_convert_callbacks.*` | `dew_builtin_callbacks()`, the default file callbacks: picks the LAS/LAZ (`laszip_file_convert_callbacks`) or PLY (`ply_file_convert_callbacks`) reader per file. PLY has no bounds or scale in its header, so its `pre_init` reads the points once for both; its positions reach the sorter as r32/r64. |
+| `input_dataset.*` | A finished `.dew` file as input. `processor_t::open_dataset` opens it on the caller's thread, and it is registered as its parts (`<file>#<fingerprint>.<n>`): subtrees of up to 4M points with one attribute schema, read side by side by `dataset_part_callbacks()`, positions as r64. LOD units are not read. The names of its own inputs are registered as read (`register_source`), so nothing comes twice. Only with the built-in callbacks. |
 | `sorter.hpp/cpp` | Transforms XYZ coordinates to Morton192 codes (Z-order curve), sorts index array by morton value, reorders all attribute buffers to match. Determines LOD span from morton min/max. |
 | `morton.hpp` | Morton code types (32/64/128/192-bit), encode/decode, LOD calculation, bitwise ops. |
 | `tree.hpp/cpp` | Sparse octree. Each `tree_t` has 5 LOD levels with child bitmasks, skip arrays, and node IDs. Points routed to children by morton code. `tree_registry_t` manages all trees. Serialize/deserialize for persistence. |

@@ -103,14 +103,14 @@ bool add_input(const std::string &name, std::vector<std::string> &input)
   return true;
 }
 
-bool check_inputs(const std::vector<std::string> &input, const std::vector<std::string> &outputs, std::vector<std::string> present, bool allow_repeated)
+bool check_inputs(const std::vector<std::string> &input, const std::vector<std::string> &outputs, std::vector<std::string> present, bool allow_repeated, const char *advice)
 {
   std::set<std::string> known(std::make_move_iterator(present.begin()), std::make_move_iterator(present.end()));
   for (const auto &name : input)
   {
     if (std::ranges::any_of(outputs, [&name](const std::string &output) { return dew::converter::is_same_file(name, output); }))
     {
-      fmt::print(stderr, "Error: the input '{}' is the file to write to. To add to a dataset use 'dew add <dataset.dew> <inputs>', without the dataset among the inputs\n", name);
+      fmt::print(stderr, "Error: the input '{}' is the file to write to. {}\n", name, advice);
       return false;
     }
     const bool is_new = known.insert(name).second;

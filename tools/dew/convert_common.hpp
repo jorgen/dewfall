@@ -44,7 +44,8 @@ std::vector<std::string> split_names(const std::string &list);
 // What can be known of the inputs before anything is written: that none of them is a file that is, that a
 // dataset among them is finished, and that no points come twice because datasets have inputs in common with
 // each other or with what is in `present` already. Prints what is wrong. `outputs` need not exist.
-bool check_inputs(const std::vector<std::string> &input, const std::vector<std::string> &outputs, std::vector<std::string> present, bool allow_repeated);
+// `advice` says what to do about the first.
+bool check_inputs(const std::vector<std::string> &input, const std::vector<std::string> &outputs, std::vector<std::string> present, bool allow_repeated, const char *advice);
 
 bool drop_attributes(dew_converter_t *converter, const std::vector<std::string> &names);
 

@@ -36,7 +36,7 @@ namespace
 
 void print_add_usage()
 {
-  fmt::print(stderr, "Usage: dew add [options] <dataset.dew> <input.las|laz|ply|dew> [more inputs ...]\n\n");
+  fmt::print(stderr, "Usage: dew add -o <dataset.dew> [options] <input.las|laz|ply|dew> [more inputs ...]\n\n");
   fmt::print(stderr, "Add point cloud input to a local .dew dataset. Only the parts of it that get points are\n");
   fmt::print(stderr, "written again. The inputs are added together at the end: if one of them fails or the run is\n");
   fmt::print(stderr, "interrupted, the dataset is what it was. An input it has already, by name, is skipped.\n\n");
@@ -45,6 +45,7 @@ void print_add_usage()
   fmt::print(stderr, "refused if it has some of them.\n\n");
   fmt::print(stderr, "An input @<file> stands for the inputs that file names, one a line.\n\n");
   fmt::print(stderr, "Options:\n");
+  fmt::print(stderr, "  -o, --out <dataset.dew>  the dataset to add to, which has to exist\n");
   fmt::print(stderr, "  -a, --all-attributes     take the attributes the dataset does not have, too\n");
   fmt::print(stderr, "  -x, --drop <a,b,...>     attributes to leave out, such as gps_time\n");
   fmt::print(stderr, "      --allow-repeated     add a .dew file even if the dataset has some of its inputs already\n");
@@ -55,28 +56,35 @@ void print_add_usage()
 int cmd_add(int argc, char **argv)
 {
   argh::parser cmdl;
-  cmdl.add_params({"-x", "--drop"});
+  cmdl.add_params({"-o", "--out", "-x", "--drop"});
   cmdl.parse(argc, argv);
   if (cmdl[{"-h", "--help"}])
   {
     print_add_usage();
     return 0;
   }
-  if (!tool::check_options(cmdl, {"a", "all-attributes", "allow-repeated"}, {"x", "drop"}))
+  if (!tool::check_options(cmdl, {"a", "all-attributes", "allow-repeated"}, {"o", "out", "x", "drop"}))
     return 1;
+  // Named by an option and not by its place, so that `dew add *.dew` does not change whichever comes first.
+  const std::string dataset = cmdl({"-o", "--out"}).str();
+  if (dataset.empty())
+  {
+    fmt::print(stderr, "Error: no dataset to add to. Name it with -o: dew add -o <dataset.dew> <input> [more inputs ...]\n");
+    return 1;
+  }
   std::vector<std::string> input;
-  for (size_t i = 2; i < cmdl.pos_args().size(); i++)
+  for (size_t i = 1; i < cmdl.pos_args().size(); i++)
   {
     if (!tool::add_input(cmdl[i], input))
       return 1;
   }
   if (input.empty())
   {
+    fmt::print(stderr, "Error: nothing to add to '{}'\n\n", dataset);
     print_add_usage();
     return 1;
   }
 
-  const std::string dataset = cmdl[1];
   if (dataset.find("://") != std::string::npos)
   {
     fmt::print(stderr, "Error: '{}' is not a local .dew file. Copy it to one with 'dew copy' first\n", dataset);
@@ -102,7 +110,7 @@ int cmd_add(int argc, char **argv)
     return 1;
   }
 
-  if (!tool::check_inputs(input, {dataset}, std::move(origin.sources), cmdl["--allow-repeated"]))
+  if (!tool::check_inputs(input, {dataset}, std::move(origin.sources), cmdl["--allow-repeated"], "Leave it out of the inputs: nothing was added"))
     return 1;
 
   dew_error_t *create_error = nullptr;

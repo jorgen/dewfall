@@ -19,7 +19,7 @@ Named for the moment a cloud settles into points. Friends call it **dew**.
 
 ## Highlights
 
-- **Converter pipeline** — streams arbitrary input (LAS/LAZ and PLY built in, or your own reader callbacks)
+- **Converter pipeline** — streams arbitrary input (LAS/LAZ, PLY and other `.dew` files built in, or your own reader callbacks)
   through morton sorting, octree subdivision, leaf collapse, and bottom-up LOD generation, with a
   bounded memory budget and crash-safe checkpointing throughout.
 - **The `.dew` format** — every node's attribute buffer is its own compressed blob. In an object
@@ -69,7 +69,9 @@ dew convert a.ply b.ply -o output.dew      # PLY as well: ascii or binary
 dew convert *.laz -o s3://bucket/set \
     -C 'region=eu-north-1'                 # convert straight into a bucket: finished subtrees
                                            # upload incrementally while the conversion runs
-dew add output.dew more.laz                # add to a local dataset: only what changes is rewritten
+dew convert a.dew b.dew -o merged.dew      # merge datasets into a new one
+dew add -o output.dew more.laz             # add to a local dataset: only what changes is rewritten
+dew add -o output.dew other.dew            # merge another dataset into it
 dew info output.dew                        # compression / performance / cache statistics
 dew info s3://bucket/set \
     -C 'region=eu-north-1;anonymous=true'  # ...works on cloud datasets too
@@ -90,6 +92,12 @@ the nodes above them are rewritten, the rest of the file stays as it is, and the
 used for what comes next. All inputs of a run are added in one commit or not at all. Attributes the dataset
 does not have are left out and listed, unless `-a/--all-attributes` is given.
 
+Finished local `.dew` files are input to both commands, alone or beside other files. Every full-resolution
+point comes along once with its attributes, rounded to the destination's scale if that is coarser, and the
+level of detail is made anew. The input files are only read. A dataset remembers what it was made from: one
+whose inputs are all there already, by name, is skipped, and one that has only some of them in common is
+refused, as those points would be there twice (`--allow-repeated` takes it anyway).
+
 ## Driving the converter from code
 
 The CLI is a thin client of the pure-C API — embed the same pipeline in your own tooling:
@@ -104,7 +112,7 @@ dew_converter_wait_idle(converter, &error);
 dew_converter_destroy(converter);
 ```
 
-LAS/LAZ and PLY input is built in, chosen per file. A PLY file's `vertex` element becomes the points:
+LAS/LAZ, PLY and `.dew` input is built in, chosen per file. A PLY file's `vertex` element becomes the points:
 x/y/z the positions, red/green/blue `rgb`, nx/ny/nz `normal`, and any other property an attribute of
 its own name; faces are skipped. Arbitrary sources plug in through
 `dew_converter_set_file_converter_callbacks` (pre_init / init / convert_data callbacks that
@@ -173,7 +181,7 @@ import dew
 conv = dew.Converter("output.dew", dew.ConverterOpenFileSemantics.truncate)
 conv.set_compression(dew.ConverterCompression.zstd)
 conv.set_runtime_callbacks(progress=lambda p: print(f"{p:.0%}"))
-conv.add_data_file(["input.laz"])          # LAS/LAZ and PLY are built in
+conv.add_data_file(["input.laz"])          # LAS/LAZ, PLY and .dew are built in
 conv.wait_idle()
 print(conv.get_compression_stats().input_file_count)
 ```

@@ -247,7 +247,11 @@ public:
   //   - a name the dataset has already is not read again, which makes a job that was interrupted safe to
   //     repeat. The name is the one given here: another path to the same file is another name.
   //   - the dataset keeps its scale, origin and node point limit.
-  //  A dataset that has been uploaded, or is in a bucket or a directory, is refused with an error.
+  //  With the built-in callbacks another dataset, a local .dew file, is an input like the others: all of its
+  //  points are added, and it is only read. It has to be finished, and cannot be the dataset written to. One
+  //  whose own inputs are all here by name is skipped; if only some are, there is a warning and their points
+  //  are there twice.
+  //  Adding to a dataset that has been uploaded, or is in a bucket or a directory, is refused with an error.
   //
   //  May block on ingest backpressure, so Python bindings must release the GIL around it.
   void add_data_file(const std::vector<dew_converter_str_buffer> & buffers) const;

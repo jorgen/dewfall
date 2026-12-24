@@ -92,7 +92,7 @@ void print_convert_usage()
   fmt::print(stderr, "URL, uploaded incrementally while the conversion runs.\n\n");
   fmt::print(stderr, "An input @<file> stands for the inputs that file names, one a line.\n\n");
   fmt::print(stderr, "Several .dew files as input are merged into the new one, with other input if there is any.\n");
-  fmt::print(stderr, "To merge into one of them, use 'dew add'.\n\n");
+  fmt::print(stderr, "To merge into one of them, use 'dew add -o' with that one.\n\n");
   fmt::print(stderr, "Options:\n");
   fmt::print(stderr, "  -o, --out <url>          output: file path, dir://, s3://, az:// (default: out.dew)\n");
   fmt::print(stderr, "  -C, --connection <spec>  connection string for a cloud output (inline / @file / env:VAR)\n");
@@ -201,7 +201,7 @@ int cmd_convert(int argc, char **argv)
       outputs[0] = args.output.substr(scheme.size());
     if (!args.cache.empty())
       outputs.push_back(args.cache);
-    if (!check_inputs(args.input, outputs, {}, args.allow_repeated))
+    if (!check_inputs(args.input, outputs, {}, args.allow_repeated, "To add the others to it use 'dew add -o <dataset.dew> <inputs>', without it among the inputs"))
       return 1;
   }
 

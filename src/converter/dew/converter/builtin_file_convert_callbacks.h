@@ -25,8 +25,9 @@
 extern "C" {
 #endif
 
-/* Every file format the library reads itself: LAS/LAZ and PLY. The reader is picked per file, by what
- * the file starts with, so one conversion can mix them. A converter starts out with these callbacks. */
+/* Every file format the library reads itself: LAS/LAZ, PLY and finished .dew files. The reader is picked
+ * per file, by what the file starts with, so one conversion can mix them. A converter starts out with these
+ * callbacks. */
 DEW_CONVERTER_EXPORT struct dew_converter_file_convert_callbacks_t dew_builtin_callbacks(void);
 
 #ifdef __cplusplus
