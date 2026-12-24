@@ -29,6 +29,7 @@
 
 #include "blob_manager.hpp"
 #include "compressor.hpp"
+#include "converter.hpp"
 #include "dataset_types.hpp"
 #include "decode.hpp"
 #include "index_format.hpp"
@@ -632,6 +633,13 @@ void check(snapshot_t &s, bool sealed = true)
   CHECK(wrong_trees == 0);
 }
 
+bool is_finished(const snapshot_t &s)
+{
+  morton::morton192_t everything;
+  memset(&everything, 0xff, sizeof(everything));
+  return !(s.registry.lod_watermark < everything);
+}
+
 // The same nodes with as many points in each, coarse ones too: the tree does not tell how it came to be.
 void check_same_shape(const snapshot_t &a, const snapshot_t &b)
 {
@@ -946,6 +954,69 @@ TEST_CASE("extend: the old dataset is readable until the new one is committed")
   snapshot_t after(torn);
   check(after);
   CHECK(query(torn) == points_of({k_town, k_far_town, k_corner, k_corner_again}));
+  check_same_shape(after, snapshot_t(path));
+  std::remove(path.c_str());
+  std::remove(torn.c_str());
+}
+
+TEST_CASE("convert: interrupted in the last pass, with every input in the trees")
+{
+  const std::string path = "convert_interrupted.dew", torn = "convert_interrupted_torn.dew";
+  const box_t large{0, 0, 0, 160, 160, 8, 1, 1};
+  const std::vector<box_t> all = {large, k_far_town};
+  uint64_t point_count = 0;
+  for (auto &box : all)
+    point_count += box.count();
+
+  // The far town is read once the first pass has begun, so that what this commits has all of the points and
+  // is not finished. Whether it is in the trees in time is up to the threads.
+  std::vector<uint8_t> interrupted;
+  for (int attempt = 0; attempt < 20 && interrupted.empty(); attempt++)
+  {
+    std::remove(path.c_str());
+    session_t session(path, dew_open_file_semantics_truncate);
+    auto &in_a_pass = session.converter->processor.perf_stats().lod_phase;
+    g_on_chunk = [&](const box_t &box, uint32_t) {
+      for (int i = 0; box.x == k_far_town.x && !in_a_pass && i < 5000; i++)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    };
+    std::vector<uint8_t> last_index;
+    session.messages.on_progress = [&]() {
+      std::vector<uint8_t> index(k_serialized_index_size);
+      std::ifstream file(path, std::ios::binary);
+      if (!interrupted.empty() || !file.read(reinterpret_cast<char *>(index.data()), std::streamsize(index.size())) || index == last_index)
+        return;
+      last_index = index;
+      storage_location_t free_blobs, attributes, tree_registry, stats, perf;
+      if (deserialize_index(index.data(), k_serialized_index_size, free_blobs, attributes, tree_registry, stats, perf).code != 0)
+        return;
+      snapshot_t now(path);
+      uint64_t in_leaves = 0;
+      for (auto &[key, node] : now.nodes)
+        in_leaves += node.interior ? 0 : node.point_count;
+      if (in_leaves == point_count && !is_finished(now))
+        interrupted = std::move(now.bytes);
+    };
+    const bool ok = session.add_and_wait(all);
+    g_on_chunk = {};
+    REQUIRE(ok);
+  }
+  REQUIRE(!interrupted.empty());
+  {
+    std::ofstream file(torn, std::ios::binary);
+    file.write(reinterpret_cast<const char *>(interrupted.data()), std::streamsize(interrupted.size()));
+  }
+
+  // Done again as it was asked for the first time.
+  {
+    session_t session(torn);
+    REQUIRE(session.add_and_wait(all));
+  }
+  snapshot_t after(torn);
+  check(after);
+  CHECK(is_finished(after));
+  CHECK(leaf_points(after) == points_of(all));
+  CHECK(query(torn) == points_of(all));
   check_same_shape(after, snapshot_t(path));
   std::remove(path.c_str());
   std::remove(torn.c_str());

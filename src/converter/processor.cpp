@@ -641,7 +641,12 @@ void processor_t::handle_new_files(std::vector<new_input_t> &&new_files)
     _new_file_events_sent--;
   }
   if (file_refs.empty())
+  {
+    // All of them were read before the conversion was interrupted: what is left is the last pass, which no
+    // file will start.
+    maybe_start_lod();
     return;
+  }
 
   // Launch pre-init processing as a detached coroutine using schedule_work
   [](processor_t *self, std::vector<registered_input_t> refs, std::vector<input_data_id_t> sources, tree_config_t tc, bool is_extending) -> vio::detached_task_t

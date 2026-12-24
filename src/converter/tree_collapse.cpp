@@ -17,6 +17,8 @@
 ************************************************************************/
 #include "tree_collapse.hpp"
 
+#include "tree_build.hpp"
+
 #include <chrono>
 
 #include <fmt/format.h>
@@ -63,12 +65,15 @@ void tree_collapse_runner_t::collapse_for_pass(const morton::morton192_t &target
   memset(&terminal, 0xFF, sizeof(terminal));
   const bool terminal_pass = !(target < terminal);
 
-  for (auto &tree : _tree_registry.data)
+  for (uint32_t i = 0; i < uint32_t(_tree_registry.data.size()); i++)
   {
-    if (!tree)
-      continue; // not loaded; a later (or the terminal) pass picks it up, same as finality
-    if (_tree_registry.tree_state[tree->id.data] != uint8_t(tree_state_t::building))
+    if (_tree_registry.tree_state[i] != uint8_t(tree_state_t::building))
       continue;
+    // What an interrupted conversion was building is on file when it is taken up again. Left out here it
+    // would stay as it is for good: the LOD generator reads it too, but the pass over it is this one.
+    auto *tree = tree_get_or_load(_tree_registry, _storage, tree_id_t(i));
+    if (!tree)
+      continue; // the registry has noted it, and nothing is committed
     if (tree->leaves_collapsed)
       continue;
     if (!terminal_pass && !(tree->morton_max < target))
