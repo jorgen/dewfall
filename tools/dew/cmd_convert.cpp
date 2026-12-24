@@ -10,6 +10,7 @@
 #include <vector>
 #include <cstring>
 #include <cstdlib>
+#include <string_view>
 
 #include <dew/converter/connection_cli.h>
 #include <dew/converter/converter.h>
@@ -62,6 +63,7 @@ struct args_t
   uint64_t cache_max_bytes = 0;  // --cache-max-bytes: resident cap for the cache file; 0 = unlimited
   dew_converter_compression_t compression;
   bool inspect = false;
+  bool allow_repeated = false;   // --allow-repeated: datasets with inputs in common
   uint32_t node_point_limit = 0; // points per node / blob-size lever; 0 = converter default
 };
 
@@ -85,16 +87,19 @@ uint64_t parse_byte_size(const char *str)
 
 void print_convert_usage()
 {
-  fmt::print(stderr, "Usage: dew convert [options] <input.las|laz|ply> [more inputs ...]\n\n");
+  fmt::print(stderr, "Usage: dew convert [options] <input.las|laz|ply|dew> [more inputs ...]\n\n");
   fmt::print(stderr, "Convert point cloud input into a .dew dataset -- a local packed file or, with a cloud\n");
   fmt::print(stderr, "URL, uploaded incrementally while the conversion runs.\n\n");
   fmt::print(stderr, "An input @<file> stands for the inputs that file names, one a line.\n\n");
+  fmt::print(stderr, "Several .dew files as input are merged into the new one, with other input if there is any.\n");
+  fmt::print(stderr, "To merge into one of them, use 'dew add'.\n\n");
   fmt::print(stderr, "Options:\n");
   fmt::print(stderr, "  -o, --out <url>          output: file path, dir://, s3://, az:// (default: out.dew)\n");
   fmt::print(stderr, "  -C, --connection <spec>  connection string for a cloud output (inline / @file / env:VAR)\n");
   fmt::print(stderr, "  -c, --compression <m>    none | zstd | huff0 (default: zstd)\n");
   fmt::print(stderr, "  -n, --node-points <N>    points per octree node (the blob-size lever)\n");
   fmt::print(stderr, "  -x, --drop <a,b,...>     attributes to leave out, such as gps_time\n");
+  fmt::print(stderr, "      --allow-repeated     take .dew files that are made from some of the same inputs\n");
   fmt::print(stderr, "      --cache <path>       explicit local cache file for a cloud output\n");
   fmt::print(stderr, "      --cache-max-bytes <N[K|M|G]>  resident cap for the cache file\n");
   fmt::print(stderr, "  -i, --inspect            print a dataset's stats instead of converting\n");
@@ -112,7 +117,7 @@ bool parse_arguments(int argc, char **argv, args_t &args, int &exit_code)
     exit_code = 0; // help is not an error
     return false;
   }
-  if (!tool::check_options(cmdl, {"i", "inspect"}, {"o", "out", "u", "url", "C", "connection", "c", "compression", "n", "node-points", "x", "drop", "cache", "cache-max-bytes"}))
+  if (!tool::check_options(cmdl, {"i", "inspect", "allow-repeated"}, {"o", "out", "u", "url", "C", "connection", "c", "compression", "n", "node-points", "x", "drop", "cache", "cache-max-bytes"}))
     return false;
 
   for (size_t i = 1; i < cmdl.pos_args().size(); i++)
@@ -139,6 +144,7 @@ bool parse_arguments(int argc, char **argv, args_t &args, int &exit_code)
   if (auto v = cmdl("--cache-max-bytes"))
     args.cache_max_bytes = parse_byte_size(v.str().c_str());
   args.inspect = cmdl[{"-i", "--inspect"}];
+  args.allow_repeated = cmdl["--allow-repeated"];
 
   return true;
 }
@@ -186,6 +192,17 @@ int cmd_convert(int argc, char **argv)
   {
     print_convert_usage();
     return 1;
+  }
+
+  // The output is emptied when it is opened, so what is wrong with the inputs has to be known before.
+  {
+    std::vector<std::string> outputs = {args.output};
+    if (constexpr std::string_view scheme = "file://"; args.output.starts_with(scheme))
+      outputs[0] = args.output.substr(scheme.size());
+    if (!args.cache.empty())
+      outputs.push_back(args.cache);
+    if (!check_inputs(args.input, outputs, {}, args.allow_repeated))
+      return 1;
   }
 
   std::vector<dew_converter_str_buffer> input_str_buf(args.input.size());

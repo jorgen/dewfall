@@ -18,10 +18,14 @@
 #include "convert_common.hpp"
 #include "tool_common.hpp"
 
+#include "input_dataset.hpp"
+
 #include <fmt/format.h>
 #include <fmt/printf.h>
 
+#include <algorithm>
 #include <fstream>
+#include <set>
 #include <sstream>
 
 namespace tool
@@ -95,6 +99,48 @@ bool add_input(const std::string &name, std::vector<std::string> &input)
       line.pop_back();
     if (!line.empty())
       input.push_back(line);
+  }
+  return true;
+}
+
+bool check_inputs(const std::vector<std::string> &input, const std::vector<std::string> &outputs, std::vector<std::string> present, bool allow_repeated)
+{
+  std::set<std::string> known(std::make_move_iterator(present.begin()), std::make_move_iterator(present.end()));
+  for (const auto &name : input)
+  {
+    if (std::ranges::any_of(outputs, [&name](const std::string &output) { return dew::converter::is_same_file(name, output); }))
+    {
+      fmt::print(stderr, "Error: the input '{}' is the file to write to. To add to a dataset use 'dew add <dataset.dew> <inputs>', without the dataset among the inputs\n", name);
+      return false;
+    }
+    const bool is_new = known.insert(name).second;
+    if (!dew::converter::is_dataset_file(name))
+      continue;
+    dew::converter::dataset_origin_t origin;
+    if (auto error = dew::converter::read_dataset_origin(name, origin); error.code != 0)
+    {
+      fmt::print(stderr, "Error: {}\n", error.msg);
+      return false;
+    }
+    if (!origin.finished)
+    {
+      fmt::print(stderr, "Error: '{}' is from a conversion that was not finished, or by a version that did not say. Convert its inputs again\n", name);
+      return false;
+    }
+    std::vector<std::string> repeated;
+    std::ranges::copy_if(origin.sources, std::back_inserter(repeated), [&known](const std::string &source) { return known.contains(source); });
+    // One with all of its inputs here is skipped, like any input that is.
+    if (is_new && !allow_repeated && !repeated.empty() && repeated.size() < origin.sources.size())
+    {
+      fmt::print(stderr, "Error: {} of the {} inputs that '{}' is made from are there already, by name, and their points would be there twice:\n", repeated.size(), origin.sources.size(), name);
+      for (size_t i = 0; i < std::min<size_t>(repeated.size(), 5); i++)
+        fmt::print(stderr, "  {}\n", repeated[i]);
+      if (repeated.size() > 5)
+        fmt::print(stderr, "  ...\n");
+      fmt::print(stderr, "Use --allow-repeated if they are other files of the same name, or if that is what you want\n");
+      return false;
+    }
+    known.insert(std::make_move_iterator(origin.sources.begin()), std::make_move_iterator(origin.sources.end()));
   }
   return true;
 }

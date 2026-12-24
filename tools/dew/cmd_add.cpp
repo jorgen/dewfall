@@ -24,14 +24,9 @@
 
 #include <dew/converter/converter.h>
 
-#include "morton.hpp"
-#include "storage_backend.hpp"
-#include "tree.hpp"
-
-#include <vio/event_loop.h>
+#include "input_dataset.hpp"
 
 #include <algorithm>
-#include <cstring>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -41,42 +36,18 @@ namespace
 
 void print_add_usage()
 {
-  fmt::print(stderr, "Usage: dew add [options] <dataset.dew> <input.las|laz|ply> [more inputs ...]\n\n");
+  fmt::print(stderr, "Usage: dew add [options] <dataset.dew> <input.las|laz|ply|dew> [more inputs ...]\n\n");
   fmt::print(stderr, "Add point cloud input to a local .dew dataset. Only the parts of it that get points are\n");
   fmt::print(stderr, "written again. The inputs are added together at the end: if one of them fails or the run is\n");
   fmt::print(stderr, "interrupted, the dataset is what it was. An input it has already, by name, is skipped.\n\n");
+  fmt::print(stderr, "Another .dew file as input is merged into the dataset: all of its points come along, and it\n");
+  fmt::print(stderr, "is only read. It is skipped if the dataset has all of the inputs it was made from, and\n");
+  fmt::print(stderr, "refused if it has some of them.\n\n");
   fmt::print(stderr, "An input @<file> stands for the inputs that file names, one a line.\n\n");
   fmt::print(stderr, "Options:\n");
   fmt::print(stderr, "  -a, --all-attributes     take the attributes the dataset does not have, too\n");
   fmt::print(stderr, "  -x, --drop <a,b,...>     attributes to leave out, such as gps_time\n");
-}
-
-// Of a conversion that was interrupted, the inputs it did not finish would be read again as soon as the
-// dataset is opened for writing, and be added with the new ones.
-bool conversion_finished(const std::string &path, bool &finished, std::string &message)
-{
-  vio::thread_with_event_loop_t loop_thread;
-  dew_error_t error;
-  auto backend = dew::core::create_storage_backend(path, loop_thread.event_loop(), error);
-  if (!backend || error.code != 0)
-  {
-    message = error.msg;
-    return false;
-  }
-  dew::core::index_load_t load{};
-  error = backend->read_index(load);
-  dew::core::tree_registry_t registry;
-  if (error.code == 0)
-    error = dew::core::tree_registry_deserialize(load.tree_registry, load.tree_registry_size, registry);
-  if (error.code != 0)
-  {
-    message = error.msg;
-    return false;
-  }
-  dew::core::morton::morton192_t everything;
-  memset(&everything, 0xff, sizeof(everything));
-  finished = !(registry.lod_watermark < everything);
-  return true;
+  fmt::print(stderr, "      --allow-repeated     add a .dew file even if the dataset has some of its inputs already\n");
 }
 
 } // namespace
@@ -91,7 +62,7 @@ int cmd_add(int argc, char **argv)
     print_add_usage();
     return 0;
   }
-  if (!tool::check_options(cmdl, {"a", "all-attributes"}, {"x", "drop"}))
+  if (!tool::check_options(cmdl, {"a", "all-attributes", "allow-repeated"}, {"x", "drop"}))
     return 1;
   std::vector<std::string> input;
   for (size_t i = 2; i < cmdl.pos_args().size(); i++)
@@ -117,17 +88,22 @@ int cmd_add(int argc, char **argv)
     fmt::print(stderr, "Error: there is no dataset '{}'. Make one with 'dew convert'\n", dataset);
     return 1;
   }
-  bool finished = false;
-  if (std::string message; !conversion_finished(dataset, finished, message))
+  // Of a conversion that was interrupted, the inputs it did not finish would be read again as soon as the
+  // dataset is opened for writing, and be added with the new ones.
+  dew::converter::dataset_origin_t origin;
+  if (const auto error = dew::converter::read_dataset_origin(dataset, origin); error.code != 0)
   {
-    fmt::print(stderr, "Error: failed to read '{}': {}\n", dataset, message);
+    fmt::print(stderr, "Error: failed to read {}\n", error.msg);
     return 1;
   }
-  if (!finished)
+  if (!origin.finished)
   {
     fmt::print(stderr, "Error: '{}' is from a conversion that was not finished, or by a version that did not say. Convert its inputs again\n", dataset);
     return 1;
   }
+
+  if (!tool::check_inputs(input, {dataset}, std::move(origin.sources), cmdl["--allow-repeated"]))
+    return 1;
 
   dew_error_t *create_error = nullptr;
   tool::converter_handle_t converter(dew_converter_create(dataset.data(), dataset.size(), dew_open_file_semantics_open_existing, &create_error));

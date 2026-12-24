@@ -41,6 +41,11 @@ bool add_input(const std::string &name, std::vector<std::string> &input);
 
 // "a,b" as two names.
 std::vector<std::string> split_names(const std::string &list);
+// What can be known of the inputs before anything is written: that none of them is a file that is, that a
+// dataset among them is finished, and that no points come twice because datasets have inputs in common with
+// each other or with what is in `present` already. Prints what is wrong. `outputs` need not exist.
+bool check_inputs(const std::vector<std::string> &input, const std::vector<std::string> &outputs, std::vector<std::string> present, bool allow_repeated);
+
 bool drop_attributes(dew_converter_t *converter, const std::vector<std::string> &names);
 
 void print_compression_stats(const dew_converter_stats_t &stats);
