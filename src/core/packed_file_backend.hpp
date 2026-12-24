@@ -135,9 +135,8 @@ private:
   uint32_t _serialized_index_size = k_serialized_index_size;
   free_blob_manager_t _blob_manager;
 
-  // Metadata blob locations from the previously committed index, freed at the next checkpoint.
-  // NB: matching the original behavior, read_index records only stats/perf here; attributes/free-blobs
-  // stay {0} after a reopen (they are only tracked once written by this session's first checkpoint).
+  // Metadata blob locations from the previously committed index, of this session or, by read_index, the
+  // one before. Freed at the next checkpoint.
   storage_location_t _attributes_location;
   storage_location_t _blobs_location;
   storage_location_t _stats_location;

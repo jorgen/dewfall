@@ -362,6 +362,8 @@ vio::task_t<dew_error_t> packed_file_backend_t::do_read_index(index_load_t &out)
     co_return error;
   }
 
+  _attributes_location = attribute_configs;
+  _blobs_location = free_blobs;
   _stats_location = compression_stats;
   _perf_stats_location = perf_stats;
   _tree_registry_location = tree_registry;
@@ -749,6 +751,14 @@ vio::task_t<dew_error_t> packed_file_backend_t::write_index(checkpoint_t checkpo
       rollback_metadata();
       co_return make_io_error(result5.error());
     }
+  }
+
+  // What the index is about to point at has to be on the disk before the index is, or a power cut can
+  // leave the new index over data that never got there, with the old index gone.
+  if (auto synced = vio::fsync_file_sync(file); !synced.has_value())
+  {
+    rollback_metadata();
+    co_return make_io_error(synced.error());
   }
 
   // Write the index/superblock LAST (the crash-safety commit point). The extras region carries the
