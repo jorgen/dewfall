@@ -211,8 +211,7 @@ static void sub_tree_split_points_to_children(tree_registry_t &tree_cache, stora
   for (auto &p : points.data)
   {
     to_deref.add(p.input_id);
-    read_only_points_t p_read(cache, storage_map.location(p.input_id, 0));
-    assert(p_read.data.size);
+    read_only_points_t p_read(cache, storage_map.location(p.input_id, 0), p);
     // Failed read: conversion is flagged (storage error pipe); skip rather than crash on null data.
     if (p_read.error.code != 0)
       continue;

@@ -659,15 +659,22 @@ static void copy_attribute_for_input(input_data_id_t input_id, const std::vector
   }
 }
 
-void quantize_attributres(storage_handler_t &cache, const child_storage_map_t &child_storage_map, const std::vector<std::pair<input_data_id_t, uint32_t>> &indecies,
+bool quantize_attributres(storage_handler_t &cache, const child_storage_map_t &child_storage_map, const std::vector<std::pair<input_data_id_t, uint32_t>> &indecies,
                           const attribute_lod_mapping_t &lod_attrib_mapping, attribute_buffers_t &buffers)
 {
   fixed_capacity_vector_t<input_data_id_t> inputs(indecies, [](const std::pair<input_data_id_t, uint32_t> &a) { return a.first; });
   std::sort(inputs.begin(), inputs.end());
   auto inputs_end = std::unique(inputs.begin(), inputs.end());
+  bool all_read = true;
   for (auto inputs_it = inputs.begin(); inputs_it != inputs_end; ++inputs_it)
   {
     const auto &storage_info = child_storage_map.at(*inputs_it);
+    uint64_t points_needed = 0;
+    for (auto &[input_id, source_index] : indecies)
+    {
+      if (input_id == *inputs_it)
+        points_needed = std::max(points_needed, uint64_t(source_index) + 1);
+    }
     auto mapping = lod_attrib_mapping.get_source_mapping(storage_info.attributes_id);
     for (int destination_buffer_index = 1; destination_buffer_index < int(buffers.buffers.size()); destination_buffer_index++)
     {
@@ -686,10 +693,20 @@ void quantize_attributres(storage_handler_t &cache, const child_storage_map_t &c
       // A failed source read (e.g. unreachable destination for a spilled blob) already flagged the
       // conversion through the storage error pipe; skip the contribution instead of dereferencing.
       if (source_attrib_data.error.code != 0)
+      {
+        all_read = false;
         continue;
+      }
+      if (points_needed * uint64_t(size_for_format(attr_mapping.source_format.type, attr_mapping.source_format.components)) > source_attrib_data.data.size)
+      {
+        (void)cache.reader().report_damaged(source_attrib_data.location, {1, "it has fewer values than there are points"});
+        all_read = false;
+        continue;
+      }
       copy_attribute_for_input(*inputs_it, indecies, attr_mapping.source_format, source_attrib_data.data, lod_attrib_mapping.destination[destination_buffer_index], buffers.buffers[destination_buffer_index]);
     }
   }
+  return all_read;
 }
 
 template <typename T, size_t N>
@@ -699,7 +716,7 @@ static void quantize_subset(storage_handler_t &cache, const points_subset_t &sub
   std::optional<read_only_points_t> subset_read;
   {
     scoped_us_t timer(cache.perf_stats().lod_read_us);
-    subset_read.emplace(cache, storage_info.locations[0], storage_info.retain_hot);
+    subset_read.emplace(cache, storage_info.locations[0], subset, storage_info.retain_hot);
   }
   read_only_points_t &subset_data = *subset_read;
   // Failed read: conversion is flagged (storage error pipe); contribute nothing rather than crash.
@@ -770,6 +787,15 @@ static void quantize_morton_remember_indecies_t(storage_handler_t &cache, const 
   for (const auto &points_collection : child_data)
   {
     quantize_points_collection(cache, points_collection, child_storage_map, lod, random_offsets, morton_to_lod);
+  }
+
+  if (morton_to_lod.empty())
+  {
+    // Not one of the children could be read, which has been told. The node has no points then.
+    min = node_min;
+    max = node_min;
+    morton_data.reset(new uint8_t[0]);
+    return;
   }
 
   std::sort(morton_to_lod.begin(), morton_to_lod.end(), [](const morton_to_lod_t<T, N> &a, const morton_to_lod_t<T, N> &b) { return a.morton < b.morton; });
@@ -891,8 +917,6 @@ void lod_worker_t::work()
     scoped_us_t timer(lod_generator.stats().lod_attribute_us);
     quantize_attributres(cache, data.child_storage_info, indecies, lod_attrib_mapping, buffers);
   }
-
-  assert(!indecies.empty());
 
   attribute_buffers_adjust_buffers_to_size(lod_attrib_mapping.destination, buffers, uint32_t(indecies.size()));
   destination_header.point_count = uint32_t(indecies.size());

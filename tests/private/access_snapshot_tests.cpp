@@ -460,7 +460,7 @@ TEST_CASE("access snapshot: blob read-back yields the written points")
       if (location.size == 0)
         continue;
 
-      read_only_points_t read(fixture.storage_handler, location);
+      read_only_points_t read(fixture.storage_handler, location, points_subset_t(id, offset_in_subset_t(0), point_count_t(0)));
       REQUIRE(read.error.code == 0);
       REQUIRE(read.header.point_count > 0);
       // Slot 0 is a storage_header_t followed by the morton codes; the payload must match the

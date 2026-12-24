@@ -914,6 +914,55 @@ TEST_CASE("extend: a tree that cannot be read stops it, and the dataset is left 
   std::remove(path.c_str());
 }
 
+TEST_CASE("extend: attributes that are not what they should be stop it, and the dataset is left alone")
+{
+  // What is in their place can be unpacked, to two values. Every node has it, for the new points come on
+  // top of a few of them.
+  // The other way round, with the positions like that, there is nothing to make the coarse nodes of.
+  size_t attribute = 0;
+  const char *told = nullptr;
+  SUBCASE("intensity")
+  {
+    attribute = 1;
+    told = "fewer values than there are points";
+  }
+  SUBCASE("position")
+  {
+    attribute = 0;
+    told = "are damaged";
+  }
+  const std::string path = "extend_short_attribute.dew";
+  convert(path, {k_town, k_far_town});
+  uint32_t overwritten = 0;
+  {
+    const snapshot_t s(path);
+    std::fstream file(path, std::ios::binary | std::ios::in | std::ios::out);
+    for (auto &tree : s.registry.data)
+    {
+      tree->storage_map.for_each([&](input_data_id_t, attributes_id_t, const std::vector<storage_location_t> &locations) {
+        const compression_header_t two_values{{'P', 'C', 'M', 1}, compression_method_t::constant, 2, 1, 0, 4, 2};
+        const uint16_t value = 7;
+        REQUIRE(locations[attribute].size >= sizeof(two_values) + sizeof(value));
+        file.seekp(std::streamoff(locations[attribute].offset));
+        file.write(reinterpret_cast<const char *>(&two_values), sizeof(two_values));
+        file.write(reinterpret_cast<const char *>(&value), sizeof(value));
+        overwritten++;
+      });
+    }
+  }
+  REQUIRE(overwritten > 0);
+  const auto damaged = read_file(path);
+  {
+    session_t session(path);
+    CHECK(!session.add_and_wait({k_corner}));
+    CHECK(messages_t::contains(session.messages.errors, told));
+  }
+  const auto after = read_file(path);
+  REQUIRE(after.size() >= k_serialized_index_size);
+  CHECK(memcmp(after.data(), damaged.data(), k_serialized_index_size) == 0);
+  std::remove(path.c_str());
+}
+
 TEST_CASE("extend: the old dataset is readable until the new one is committed")
 {
   const std::string path = "extend_interrupted.dew", torn = "extend_interrupted_torn.dew";

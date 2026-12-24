@@ -95,3 +95,17 @@ TEST_CASE("work window: nothing goes to the pool once it is closed")
   window.run([&] { ++ran; });
   CHECK(ran == 2);
 }
+
+TEST_CASE("work window: closed, it can be waited for until what had started is written")
+{
+  vio::thread_pool_t pool(2);
+  work_window_t window(pool, 2);
+  std::atomic<bool> has_run = false;
+  window.run([&] { has_run = true; });
+  window.close();
+  CHECK(!window.wait_written(std::chrono::milliseconds(20))); // it ran, and nothing says it is written
+  window.done();
+  CHECK(window.wait_written(std::chrono::seconds(10)));
+  pool.join();
+  CHECK(has_run);
+}

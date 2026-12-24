@@ -30,6 +30,7 @@
 #include "compressor.hpp"
 #include "dataset_types.hpp"
 #include "error.hpp"
+#include "format_util.hpp"
 #include "blob_reader.hpp"
 #include "perf_stats.hpp"
 #include "storage_backend.hpp"
@@ -244,7 +245,8 @@ struct read_only_points_t
 {
   // retain_hot: false when this read consumes the unit WHOLE (the caller is its only reader), true
   // when it takes a subset (other nodes will read the other subsets of the same blob).
-  read_only_points_t(storage_handler_t &storage_handler, storage_location_t a_location, bool retain_hot = true)
+  // subset: the points that will be used, which have to be there. None is all of them, as in quantize_subset.
+  read_only_points_t(storage_handler_t &storage_handler, storage_location_t a_location, const points_subset_t &subset, bool retain_hot = true)
     : location(a_location)
     , read_request(storage_handler.read(location, read_options_t{/*raw=*/false, /*decompress_inline=*/true, {}, retain_hot}))
   {
@@ -254,8 +256,11 @@ struct read_only_points_t
     if (error.code != 0)
       return;
     deserialize_points(read_request->buffer_info, header, data, error);
+    const auto point_size = uint64_t(size_for_format(header.point_format.type, header.point_format.components));
+    if (error.code == 0 && (header.point_count * point_size > data.size || (subset.count.data != 0 && uint64_t(subset.offset.data) + subset.count.data > header.point_count)))
+      error = {1, "it has fewer points than it should"};
     if (error.code != 0)
-      storage_handler.reader().note_blob_error();
+      error = storage_handler.reader().report_damaged(location, std::move(error));
   }
   ~read_only_points_t()
   {

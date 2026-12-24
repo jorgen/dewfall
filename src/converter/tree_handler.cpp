@@ -135,6 +135,8 @@ void tree_handler_t::begin_shutdown()
   if (!core::run_on_loop_and_wait(_event_loop, [this]() { _shutting_down.store(true, std::memory_order_release); }))
     _shutting_down.store(true, std::memory_order_release);
   _work_window.close();
+  // A conversion can be let go of in the middle of a pass, after an error for one. Bounded as the above is.
+  (void)_work_window.wait_written(std::chrono::seconds(30));
 }
 
 void tree_handler_t::stop_loop()

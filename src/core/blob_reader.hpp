@@ -214,6 +214,8 @@ public:
   // Blobs that could not be read or written so far, counted before the request that asked is completed.
   // The error pipe tells the processor what went wrong; whoever is about to commit cannot wait for it.
   [[nodiscard]] uint32_t blob_error_count() const { return _blob_errors.load(std::memory_order_acquire); }
+  // For what can be read and is not what it should be: counted, and told as any other failed read.
+  dew_error_t report_damaged(const storage_location_t &location, dew_error_t &&error);
   void note_blob_error() { _blob_errors.fetch_add(1, std::memory_order_acq_rel); }
 
   void set_read_cache_size(uint64_t max_bytes);

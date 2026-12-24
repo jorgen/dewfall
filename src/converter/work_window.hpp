@@ -20,6 +20,8 @@
 #include <vio/thread_pool.h>
 
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
 #include <cstddef>
 #include <deque>
 #include <functional>
@@ -67,6 +69,7 @@ public:
     if (_closed || _waiting.empty())
     {
       _running--;
+      _one_less.notify_all();
       return;
     }
     auto next = std::move(_waiting.front());
@@ -82,12 +85,26 @@ public:
     _waiting.clear();
   }
 
+  // After close(), and with the loop that writes still running: until the jobs that had started have their
+  // output written, which takes the pool again, to compress it. False if that is not so in time.
+  bool wait_written(std::chrono::milliseconds timeout)
+  {
+#ifdef __EMSCRIPTEN__
+    (void)timeout; // the loop that would write it is run by this thread
+    return true;
+#else
+    std::unique_lock<std::recursive_mutex> lock(_mutex);
+    return _one_less.wait_for(lock, timeout, [this] { return _running == 0; });
+#endif
+  }
+
 private:
   vio::thread_pool_t &_pool;
   const size_t _limit;
   // Held while a job goes to the pool, so that none does after close(). Recursive because without threads
   // (wasm) the job runs right there, and may call done().
   std::recursive_mutex _mutex;
+  std::condition_variable_any _one_less;
   std::deque<std::function<void()>> _waiting;
   size_t _running = 0;
   bool _closed = false;

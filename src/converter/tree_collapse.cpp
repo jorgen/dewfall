@@ -213,7 +213,7 @@ void tree_collapse_runner_t::merge_worker(collapse_job_t &job)
     std::unique_ptr<read_only_points_t> points;
     {
       collapse_scoped_us_t timer(_storage.perf_stats().collapse_read_us);
-      points = std::make_unique<read_only_points_t>(_storage, job.sources.at(subset.input_id).locations[0]);
+      points = std::make_unique<read_only_points_t>(_storage, job.sources.at(subset.input_id).locations[0], subset);
     }
     if (points->error.code != 0)
     {
@@ -301,7 +301,13 @@ void tree_collapse_runner_t::merge_worker(collapse_job_t &job)
   attribute_buffers_initialize(mapping.destination, buffers, uint32_t(indecies.size()), std::move(morton_buffer));
   {
     collapse_scoped_us_t timer(_storage.perf_stats().collapse_attribute_us);
-    quantize_attributres(_storage, job.sources, indecies, mapping, buffers);
+    if (!quantize_attributres(_storage, job.sources, indecies, mapping, buffers))
+    {
+      // As for the points: what cannot be read is not replaced by something without it.
+      job.failed = true;
+      finish();
+      return;
+    }
   }
   attribute_buffers_adjust_buffers_to_size(mapping.destination, buffers, uint32_t(indecies.size()));
 

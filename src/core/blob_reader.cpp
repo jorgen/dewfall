@@ -257,10 +257,16 @@ struct decompress_timer_t
 // other nodes leaves out what it cannot read, and nothing else would say that the result lacks points.
 void blob_reader_t::fail_damaged(read_request_t &request, const storage_location_t &location, dew_error_t &&error)
 {
-  request.error = {error.code, fmt::format("The {} bytes at {} are damaged: {}", location.size, location.offset, error.msg)};
+  request.error = report_damaged(location, std::move(error));
+}
+
+dew_error_t blob_reader_t::report_damaged(const storage_location_t &location, dew_error_t &&error)
+{
+  dew_error_t damaged = {error.code, fmt::format("The {} bytes at {} are damaged: {}", location.size, location.offset, error.msg)};
   note_blob_error();
-  auto to_send = request.error;
+  auto to_send = damaged;
   _storage_error.post_event(std::move(to_send));
+  return damaged;
 }
 
 void blob_reader_t::invalidate(storage_location_t location)
