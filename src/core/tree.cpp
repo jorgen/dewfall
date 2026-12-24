@@ -289,12 +289,6 @@ bool tree_deserialize(const serialized_tree_t &serialized_tree, tree_t &tree, de
   return true;
 }
 
-// Recompute the transient collapse flag for a (de)serialized tree: every leaf must be a single
-// WHOLE-unit subset. A subset {id, 0, n} alone is ambiguous (the first octant child of a split
-// also starts at 0), so whole-unit means: a collapsed-leaf id (their units are exact by
-// construction), or a reader chunk whose registry-recorded point count equals the subset's. A
-// chunk with no refs entry (cache written before registry v3) counts as NOT collapsed -- the
-// collapse pass rewrites it, which is always safe.
 #ifndef NDEBUG
 void tree_compute_mins(tree_t &tree)
 {
@@ -344,6 +338,19 @@ void tree_compute_mins(tree_t &tree)
 }
 #endif
 
+// A subset {id, 0, n} alone is ambiguous (the first octant child of a split also starts at 0), so the
+// point count is compared with the registry's for the unit.
+bool leaf_is_collapsed_shape(const tree_registry_t &tree_registry, const points_collection_t &collection)
+{
+  if (collection.data.size() != 1 || collection.data[0].offset.data != 0 || uint64_t(collection.data[0].count.data) != collection.point_count)
+    return false;
+  const auto id = collection.data[0].input_id;
+  const auto refs = tree_registry.chunk_tree_refs.find(id);
+  if (refs == tree_registry.chunk_tree_refs.end())
+    return input_data_id_is_collapsed_leaf(id);
+  return refs->second.point_count == collection.data[0].count.data;
+}
+
 void tree_compute_leaves_collapsed(tree_t &tree, const tree_registry_t &tree_registry)
 {
   tree.leaves_collapsed = true;
@@ -354,16 +361,7 @@ void tree_compute_leaves_collapsed(tree_t &tree, const tree_registry_t &tree_reg
       auto &collection = tree.data[level][skip];
       if (tree.nodes[level][skip] != 0 || collection.point_count == 0)
         continue;
-      if (collection.data.size() != 1 || collection.data[0].offset.data != 0 || uint64_t(collection.data[0].count.data) != collection.point_count)
-      {
-        tree.leaves_collapsed = false;
-        return;
-      }
-      auto id = collection.data[0].input_id;
-      if (input_data_id_is_collapsed_leaf(id))
-        continue;
-      auto refs = tree_registry.chunk_tree_refs.find(id);
-      if (refs == tree_registry.chunk_tree_refs.end() || refs->second.point_count != collection.data[0].count.data)
+      if (!leaf_is_collapsed_shape(tree_registry, collection))
       {
         tree.leaves_collapsed = false;
         return;

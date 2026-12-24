@@ -32,7 +32,14 @@
 namespace dew::converter
 {
 using namespace dew::core;
-processor_t::processor_t(std::string url, file_existence_requirement_t existence_requirement, dew_error_t &error, const destination_config_t &destination)
+static bool is_terminal(const morton::morton192_t &watermark)
+{
+  morton::morton192_t terminal;
+  memset(&terminal, 0xFF, sizeof(terminal));
+  return !(watermark < terminal);
+}
+
+processor_t::processor_t(std::string url, file_existence_requirement_t existence_requirement, dew_error_t &error, const destination_config_t &destination, bool truncate)
   : _url(std::move(url))
   , _thread_pool(int(std::thread::hardware_concurrency()))
   , _runtime_callbacks({})
@@ -55,6 +62,8 @@ processor_t::processor_t(std::string url, file_existence_requirement_t existence
   , _storage_index_write_done(_event_loop, bind(&processor_t::handle_index_write_done))
   , _storage_handler_error(_event_loop, bind(&processor_t::handle_storage_error))
   , _tree_done_with_input(_event_loop, bind(&processor_t::handle_tree_done_with_input))
+  , _lod_pass_failed(_event_loop, bind(&processor_t::handle_lod_pass_failed))
+  , _attribute_left_out(_event_loop, bind(&processor_t::handle_attribute_left_out))
   , _input_event_loop_thread()
   , _input_event_loop(_input_event_loop_thread.event_loop())
   , _point_reader(_input_event_loop, _thread_pool, _attributes_configs, _perf_stats, _input_init, _sub_added, _sorted_points, _point_reader_done_with_file, _point_reader_file_errors)
@@ -69,6 +78,8 @@ processor_t::processor_t(std::string url, file_existence_requirement_t existence
   // locks internally; the provider runs on the tree loop. Installed before any file can be added,
   // so no checkpoint can precede it.
   _tree_handler.set_input_registry_snapshot_provider([this] { return _input_data_source_registry.serialize(); });
+
+  _tree_handler.set_pass_failed_callback([this](dew_error_t &&pass_error) { _lod_pass_failed.post_event(std::move(pass_error)); });
 
   // Cache-tier pressure: when the storage backend can only be relieved by a checkpoint (pending
   // remote facts need their durable flip before eviction may punch), route the request to the tree
@@ -110,7 +121,11 @@ processor_t::processor_t(std::string url, file_existence_requirement_t existence
       return;
     }
   }
-  if (_storage_handler.file_exists())
+  // A local file that is about to be truncated is a new dataset: what it holds now, its inputs and its free
+  // space among it, must not be taken for the new one's. (A cache is kept, as its uuid is what the bucket
+  // knows it by.)
+  const bool starts_over = truncate && _destination.url.empty() && _storage_handler.is_local_dataset();
+  if (_storage_handler.file_exists() && !starts_over)
   {
     std::unique_ptr<uint8_t[]> free_blobs_buffer;
     uint32_t free_blobs_buffer_size = 0;
@@ -142,10 +157,20 @@ processor_t::processor_t(std::string url, file_existence_requirement_t existence
       _lod_done_morton = _tree_handler.tree_registry().lod_watermark;
       _current_lod_target_morton = _lod_done_morton;
     }
-    // A MUTABLE dataset can take new points, and the insert path assumes every tree it descends
-    // into is resident -- true during a fresh conversion, false after a reopen, where data[] is a
-    // vector of null pointers filled in lazily. Pull them all in before any input arrives.
-    if (_tree_handler.is_mutable())
+    else
+    {
+      _opened_without_inputs = true;
+    }
+    const auto &registry = _tree_handler.tree_registry();
+    if (std::ranges::any_of(registry.tree_state, [](uint8_t state) { return state == uint8_t(tree_state_t::uploaded); }))
+      _not_extendable = "it has been uploaded, and what is uploaded does not change. Make a local copy with 'dew copy' and add to that";
+    else if (_opened_without_inputs)
+      _not_extendable = "it was written by a version that did not record its inputs. Convert it again";
+    // A MUTABLE dataset can be finalized, and the seal only reaches trees that are in memory. Everything
+    // else reads the trees it needs when it needs them.
+    if (registry.locations.empty())
+      ; // every input failed: there is no tree to read
+    else if (_tree_handler.is_mutable())
       _tree_handler.request_all_trees();
     else
       _tree_handler.request_root();
@@ -254,6 +279,17 @@ void processor_t::drop_attribute(std::string_view name)
   auto names = _dropped_attributes ? *_dropped_attributes : std::vector<std::string>();
   names.emplace_back(name);
   _dropped_attributes = std::make_shared<const std::vector<std::string>>(std::move(names));
+}
+
+void processor_t::set_known_attributes_only(bool value)
+{
+  std::shared_ptr<const std::vector<std::string>> names;
+  if (value)
+    names = std::make_shared<const std::vector<std::string>>(_attributes_configs.attribute_names());
+  if (names && names->empty())
+    names.reset();
+  std::unique_lock<std::mutex> lock(_dropped_mutex);
+  _kept_attributes = std::move(names);
 }
 
 void processor_t::add_files(std::vector<std::pair<std::unique_ptr<char[]>, uint32_t>> &&input_files)
@@ -458,11 +494,15 @@ void processor_t::about_to_block()
     {
       std::unique_lock<std::mutex> dropped_lock(_dropped_mutex);
       file.dropped_attributes = _dropped_attributes;
+      file.kept_attributes = _kept_attributes;
+      file.left_out = &_attribute_left_out;
     }
     _point_reader.add_file(_tree_handler.tree_config(), std::move(file));
   }
+  // An error event that is still on its way decides whether the added files are committed.
+  const bool undecided = _extending && _point_reader.failed_file_count() != _file_errors_handled;
   std::unique_lock<std::mutex> lock(_idle_mutex);
-  if (_input_data_source_registry.all_inserted_into_tree() && _new_file_events_sent == 0 && !_generating_lod)
+  if (_input_data_source_registry.all_inserted_into_tree() && _new_file_events_sent == 0 && !_generating_lod && !undecided)
   {
     _idle = true;
     _idle_condition.notify_all();
@@ -488,6 +528,12 @@ void processor_t::handle_new_files(std::vector<std::pair<std::unique_ptr<char[]>
   auto tree_config_val = _tree_handler.tree_config_peek();
   std::vector<std::pair<input_data_id_t, input_name_ref_t>> file_refs;
   file_refs.reserve(new_files.size());
+  // Before the names are looked up: the ones that failed are still in the registry, as if they were in the dataset.
+  if (_extension_failed && !new_files.empty())
+  {
+    new_files.clear();
+    handle_storage_error({1, "Cannot add to this dataset: adding to it failed before. Open it again first."});
+  }
   for (auto &new_file : new_files)
   {
     bool already_done = false;
@@ -496,16 +542,35 @@ void processor_t::handle_new_files(std::vector<std::pair<std::unique_ptr<char[]>
       continue; // resume: this input fully landed in a committed checkpoint of an earlier session
     file_refs.emplace_back(input_ref.input_id, input_ref.name);
   }
+  if (file_refs.size() < new_files.size())
+    warn(fmt::format("{} of {} inputs are in the dataset already, by name, and are not read again", new_files.size() - file_refs.size(), new_files.size()));
+  // The last pass, done or still running, is over everything: what comes now is added to a dataset that is
+  // done. Decided before the files are looked at, and it holds, as the files keep another such pass away.
+  const bool extending = !file_refs.empty() && is_terminal(_current_lod_target_morton);
+  std::string refusal;
+  if (extending || (_opened_without_inputs && !file_refs.empty()))
+    refusal = refuse_extension();
+  if (!refusal.empty())
+  {
+    std::vector<input_data_id_t> ids;
+    for (auto &ref : file_refs)
+      ids.push_back(ref.first);
+    _input_data_source_registry.forget(ids);
+    file_refs.clear();
+    handle_storage_error({1, fmt::format("Cannot add to this dataset: {}.", refusal)});
+  }
   {
     std::unique_lock<std::mutex> lock(_idle_mutex);
     _new_file_events_sent--;
   }
+  if (file_refs.empty())
+    return;
 
   // Launch pre-init processing as a detached coroutine using schedule_work
-  [](processor_t *self, std::vector<std::pair<input_data_id_t, input_name_ref_t>> refs, tree_config_t tc) -> vio::detached_task_t
+  [](processor_t *self, std::vector<std::pair<input_data_id_t, input_name_ref_t>> refs, tree_config_t tc, bool is_extending) -> vio::detached_task_t
   {
-    co_await self->do_handle_new_files(std::move(refs), std::move(tc));
-  }(this, std::move(file_refs), std::move(tree_config_val));
+    co_await self->do_handle_new_files(std::move(refs), std::move(tc), is_extending);
+  }(this, std::move(file_refs), std::move(tree_config_val), extending);
 }
 
 struct pre_init_work_result_t
@@ -516,7 +581,91 @@ struct pre_init_work_result_t
   bool has_error = false;
 };
 
-vio::task_t<void> processor_t::do_handle_new_files(std::vector<std::pair<input_data_id_t, input_name_ref_t>> file_refs, tree_config_t tree_config_val)
+// The whole batch is refused rather than a part of it: a dataset with most of the files in it cannot be told
+// from one with all of them.
+bool processor_t::check_files_against_dataset(const std::vector<std::expected<pre_init_work_result_t, vio::error_t>> &results, const std::vector<std::pair<input_data_id_t, input_name_ref_t>> &file_refs, bool extending)
+{
+  if (!_tree_handler.configuration_initialized())
+    return true;
+  const auto config = _tree_handler.tree_config_peek();
+  const auto name_of = [&file_refs](input_data_id_t id) {
+    const auto it = std::ranges::find_if(file_refs, [id](const auto &ref) { return ref.first == id; });
+    return it == file_refs.end() ? std::string() : std::string(it->second.name, it->second.name_length);
+  };
+  std::vector<dew_error_t> errors;
+  uint32_t finer_files = 0;
+  double finest = config.scale;
+  bool below_done = false;
+  for (auto &result : results)
+  {
+    if (!result.has_value())
+    {
+      errors.push_back({result.error().code, result.error().msg});
+      continue;
+    }
+    if (result->has_error)
+    {
+      errors.push_back(result->file_error.error);
+      continue;
+    }
+    const auto &pre = result->pre_init_result;
+    if (pre.found_scale)
+    {
+      const double scale = std::min(pre.scale[0], std::min(pre.scale[1], pre.scale[2]));
+      if (scale > 0.0 && scale < config.scale * (1.0 - 1e-6))
+        finer_files++;
+      if (scale > 0.0)
+        finest = std::min(finest, scale);
+    }
+    if (!pre.found_min)
+    {
+      below_done = true;
+      continue;
+    }
+    // A position is stored as its distance from the dataset's origin, which is fixed: nothing can lie below.
+    if (pre.min[0] < config.offset[0] || pre.min[1] < config.offset[1] || pre.min[2] < config.offset[2])
+    {
+      errors.push_back({1, fmt::format("{}: has points below ({}, {}, {}), where the dataset begins. A dataset with these points has to be converted from all of its inputs again.", name_of(pre.id), config.offset[0],
+                                       config.offset[1], config.offset[2])});
+      continue;
+    }
+    morton::morton192_t min_morton{};
+    convert_pos_to_morton(config.scale, config.offset, pre.min, min_morton);
+    below_done = below_done || min_morton < _current_lod_target_morton;
+  }
+  if (extending && all_or_nothing() && !errors.empty())
+  {
+    std::vector<input_data_id_t> ids;
+    for (auto &ref : file_refs)
+      ids.push_back(ref.first);
+    _input_data_source_registry.forget(ids);
+    errors.push_back({1, "Nothing was added: the dataset is what it was before."});
+    _has_errors = true;
+    for (auto &error : errors)
+    {
+      if (_runtime_callbacks.error)
+        _runtime_callbacks.error(_runtime_callback_user_ptr, &error);
+    }
+    // Files that were waiting for these to be settled may be all there is now.
+    maybe_start_lod();
+    return false;
+  }
+  if (finer_files)
+    warn(fmt::format("{} of {} inputs have a finer scale ({}) than the dataset ({}): their positions are rounded to it", finer_files, file_refs.size(), finest, config.scale));
+  if (extending)
+  {
+    _extending = true;
+    _tree_handler.begin_extension(all_or_nothing());
+  }
+  else if (below_done && refuse_extension().empty())
+  {
+    // Not done, but done with this part: a conversion that was interrupted, taken up with more files.
+    _tree_handler.allow_adding_to_sealed_trees();
+  }
+  return true;
+}
+
+vio::task_t<void> processor_t::do_handle_new_files(std::vector<std::pair<input_data_id_t, input_name_ref_t>> file_refs, tree_config_t tree_config_val, bool extending)
 {
   std::vector<std::function<std::expected<pre_init_work_result_t, vio::error_t>()>> work_items;
   work_items.reserve(file_refs.size());
@@ -586,6 +735,9 @@ vio::task_t<void> processor_t::do_handle_new_files(std::vector<std::pair<input_d
     if (r.pre_init_result.found_min && !_tree_handler.configuration_initialized())
       _tree_handler.lower_tree_initialization_offset(r.pre_init_result.min);
   }
+  if (!check_files_against_dataset(results, file_refs, extending))
+    co_return;
+
   std::vector<input_data_id_t> settled;
   settled.reserve(results.size());
   for (auto &result : results)
@@ -623,39 +775,6 @@ vio::task_t<void> processor_t::do_handle_new_files(std::vector<std::pair<input_d
       settled.push_back(r.pre_init_result.id);
     }
   }
-  // A MUTABLE dataset may already have been LOD-ed all the way to the terminal watermark, which
-  // leaves maybe_start_lod's gate permanently shut. Re-open the pyramid from the lowest morton this
-  // batch introduces, so the new input -- and every ancestor above it -- is regenerated, while the
-  // rest of the tree is left alone. input_order is the morton of the pre-init aabb-min corner and is
-  // zero when the source could not report one, which degrades to re-LOD-ing everything: correct, and
-  // the only safe answer when the new points could be anywhere.
-  if (_tree_handler.is_mutable())
-  {
-    bool have_floor = false;
-    morton::morton192_t floor{};
-    for (auto &result : results)
-    {
-      if (!result.has_value() || result.value().has_error)
-        continue;
-      const auto &pre = result.value().pre_init_result;
-      morton::morton192_t candidate{};
-      if (pre.found_min)
-        convert_pos_to_morton(_tree_handler.tree_config().scale, _tree_handler.tree_config().offset, pre.min, candidate);
-      if (!have_floor || candidate < floor)
-      {
-        floor = candidate;
-        have_floor = true;
-      }
-    }
-    if (have_floor)
-    {
-      _tree_handler.lower_lod_floor(floor);
-      // The processor's own gate has to come down with it, or maybe_start_lod still refuses.
-      if (floor < _lod_done_morton)
-        _lod_done_morton = floor;
-    }
-  }
-
   // Every input registered in this batch has to SETTLE, one way or the other: an unsettled one is
   // neither dispatchable (next_input_to_process skips it) nor retired, so all_inserted_into_tree()
   // never turns true and wait_idle() blocks for good. schedule_work may answer with an unexpected,
@@ -717,8 +836,12 @@ void processor_t::handle_sorted_points(sorted_chunk_t &&chunk)
 void processor_t::handle_file_errors(file_error_t &&error)
 {
   _has_errors = true;
+  _file_errors_handled++;
   if (_runtime_callbacks.error)
     _runtime_callbacks.error(_runtime_callback_user_ptr, &error.error);
+  fail_extension();
+  // The pass that waits for this event (see maybe_start_lod) has nothing else to start it.
+  maybe_start_lod();
 }
 
 void processor_t::handle_file_reading_done(input_data_id_t &&file)
@@ -736,17 +859,18 @@ void processor_t::handle_file_reading_done(input_data_id_t &&file)
 void processor_t::handle_index_write_done()
 {
   if (std::getenv("DEW_DEBUG_CHAIN"))
-    fmt::print(stderr, "[sched] index_write_done generating={} committed={} target={}\n", _generating_lod, _tree_handler.last_committed_watermark().data[0], _current_lod_target_morton.data[0]);
+    fmt::print(stderr, "[sched] index_write_done generating={} committed={} started={}\n", _generating_lod, _tree_handler.passes_committed(), _lod_passes_started);
   // Every committed checkpoint (pass-concluding or cache-pressure) re-arms the pressure request.
   _storage_handler.rearm_checkpoint_request();
-  // A cache-pressure checkpoint can commit while a LOD pass is still generating; it carries the
-  // PREVIOUS watermark, so it must not conclude the in-flight pass (that would advance
-  // _lod_done_morton past unserialized state and stall/duplicate LOD scheduling).
+  // A cache-pressure checkpoint can commit while a LOD pass is still generating; it must not
+  // conclude the in-flight pass (that would advance _lod_done_morton past unserialized state and
+  // stall/duplicate LOD scheduling).
   const bool was_generating = _generating_lod;
-  if (was_generating && _tree_handler.last_committed_watermark() < _current_lod_target_morton)
+  if (was_generating && _tree_handler.passes_committed() < _lod_passes_started)
     return;
   _lod_done_morton = _current_lod_target_morton;
   _generating_lod = false;
+  _extension_pass = false;
   _perf_stats.conversion_end = perf_stats_t::clock_t::now();
   maybe_start_lod();
   if (!_generating_lod && was_generating)
@@ -761,6 +885,68 @@ void processor_t::handle_storage_error(dew_error_t &&error)
   _has_errors = true;
   if (_runtime_callbacks.error)
     _runtime_callbacks.error(_runtime_callback_user_ptr, &error);
+  fail_extension();
+}
+
+void processor_t::fail_extension()
+{
+  if (_extension_failed || !(_extending || _extension_pass) || !all_or_nothing())
+    return;
+  _extension_failed = true;
+  _extending = false;
+  _tree_handler.abandon();
+  // What is being read is read to its end and let go of; what is not is left alone.
+  _input_data_source_registry.cancel_undispatched();
+  dew_error_t error = {1, "Nothing was added: the dataset is what it was before."};
+  if (_runtime_callbacks.error)
+    _runtime_callbacks.error(_runtime_callback_user_ptr, &error);
+}
+
+void processor_t::handle_lod_pass_failed(dew_error_t &&error)
+{
+  const bool was_extension = _extension_pass;
+  _generating_lod = false;
+  // Not tried again by itself: what failed is still marked as not written, and the next pass has it too.
+  _lod_done_morton = _current_lod_target_morton;
+  if (!_extension_failed)
+    handle_storage_error(std::move(error));
+  _extension_pass = false;
+  // A tree that points were on their way to could not be read. Mutable or not, they are lost to what is in
+  // memory, and the tree handler commits none of it.
+  _extension_failed = _extension_failed || (was_extension && _tree_handler.abandoned());
+  maybe_start_lod();
+}
+
+void processor_t::warn(const std::string &message)
+{
+  if (_runtime_callbacks.warning)
+    _runtime_callbacks.warning(_runtime_callback_user_ptr, message.c_str());
+}
+
+void processor_t::handle_attribute_left_out(std::string &&name)
+{
+  if (std::ranges::find(_left_out_attributes, name) != _left_out_attributes.end())
+    return;
+  warn(fmt::format("the dataset has no attribute '{}': it is left out", name));
+  _left_out_attributes.push_back(std::move(name));
+}
+
+std::string processor_t::refuse_extension()
+{
+  if (!_not_extendable.empty())
+    return _not_extendable;
+  // A mutable dataset is not uploaded before it is finalized, so it may have a destination.
+  if (_tree_handler.is_mutable())
+  {
+#ifndef __EMSCRIPTEN__
+    if (_upload_handler && _upload_handler->committed_band_count() > 0)
+      return "it has been uploaded, and what is uploaded does not change";
+#endif
+    return {};
+  }
+  if (!_storage_handler.is_local_dataset())
+    return "only a local .dew file can be added to, not a dataset in a bucket or a directory, nor the cache of one. Make a local copy with 'dew copy' and add to that";
+  return {};
 }
 
 void processor_t::handle_points_written(const storage_header_t &header, attributes_id_t attributes_id, std::vector<storage_location_t> &&locations)
@@ -789,15 +975,27 @@ void processor_t::maybe_start_lod()
     auto dm = _input_data_source_registry.get_done_morton();
     fmt::print(stderr, "[sched] maybe_start_lod generating={} done_morton={} lod_done={}\n", _generating_lod, dm ? dm->data[0] : 0, _lod_done_morton.data[0]);
   }
-  if (_generating_lod)
+  if (_generating_lod || _extension_failed)
     return;
   auto done_morton = _input_data_source_registry.get_done_morton();
-  if (done_morton && *done_morton > _lod_done_morton)
+  if (!done_morton)
+    return;
+  if (_extending)
   {
-    _generating_lod = true;
-    _current_lod_target_morton = *done_morton;
-    _tree_handler.generate_lod(*done_morton);
+    // One pass, once every file is in the tree and none of them has an error that is still to be told.
+    if (!is_terminal(*done_morton) || _point_reader.failed_file_count() != _file_errors_handled)
+      return;
+    _extending = false;
+    _extension_pass = true;
   }
+  else if (!(*done_morton > _lod_done_morton))
+  {
+    return;
+  }
+  _generating_lod = true;
+  _lod_passes_started++;
+  _current_lod_target_morton = *done_morton;
+  _tree_handler.generate_lod(*done_morton, _extension_pass);
 }
 
 dew_error_t processor_t::upgrade_to_write(bool truncate)

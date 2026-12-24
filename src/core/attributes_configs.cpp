@@ -403,6 +403,12 @@ dew_error_t attributes_configs_t::deserialize(const std::unique_ptr<uint8_t[]> &
   }
   return {};
 }
+std::vector<std::string> attributes_configs_t::attribute_names() const
+{
+  std::unique_lock<std::mutex> lock(_mutex);
+  return _attribute_name_registry;
+}
+
 uint32_t attributes_configs_t::attrib_name_registry_count() const
 {
   std::unique_lock<std::mutex> lock(_mutex);

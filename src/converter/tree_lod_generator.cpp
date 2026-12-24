@@ -16,6 +16,7 @@
 ** along with this program.  If not, see <https://www.gnu.org/licenses/>.
 ************************************************************************/
 #include "tree_lod_generator.hpp"
+#include "tree_build.hpp"
 
 #include "attributes_configs.hpp"
 #include "input_header.hpp"
@@ -216,7 +217,9 @@ static bool is_below(const lod_node_worker_data_t &node, const morton::morton192
 static void tree_get_work_items(tree_registry_t &tree_cache, storage_handler_t &cache, tree_id_t &tree_id, lod_node_worker_data_t &parent_node, std::vector<lod_tree_worker_data_t> &to_lod,
                                 const morton::morton192_t &max_morton, const morton::morton192_t &already_lod_morton)
 {
-  auto tree = tree_cache.get(tree_id);
+  auto tree = tree_get_or_load(tree_cache, cache, tree_id);
+  if (!tree)
+    return;
   assert(tree->morton_min >= parent_node.node_min);
   auto lod_tree_worker_data = make_tree_worker_data(*tree);
   const auto take_below = [&max_morton](std::vector<lod_node_worker_data_t> &nodes) {

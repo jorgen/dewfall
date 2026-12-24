@@ -21,11 +21,51 @@
 #include "point_buffer_splitter.hpp"
 #include "tree.hpp"
 
+#include <atomic>
 #include <cassert>
 
 namespace dew::converter
 {
 using namespace dew::core;
+tree_t *tree_get_or_load(tree_registry_t &tree_registry, storage_handler_t &cache, tree_id_t tree_id)
+{
+  if (auto *resident = tree_registry.get(tree_id))
+    return resident;
+  dew_error_t error;
+  const auto location = tree_registry.locations[tree_id.data];
+  if (location.size == 0)
+  {
+    error = {1, "it was never written"};
+  }
+  else
+  {
+    auto request = cache.read(location, /*raw=*/false, /*decompress_inline=*/true);
+    request->wait_for_read();
+    error = request->error;
+    if (error.code == 0)
+    {
+      serialized_tree_t data;
+      data.size = int(request->buffer_info.size);
+      data.data = request->buffer;
+      auto tree = std::make_unique<tree_t>();
+      if (tree_deserialize(data, *tree, error))
+      {
+        tree_compute_leaves_collapsed(*tree, tree_registry);
+#ifndef NDEBUG
+        tree_compute_mins(*tree);
+#endif
+        tree_registry.data[tree_id.data] = std::move(tree);
+        tree_registry.tree_id_initialized.resize(tree_registry.data.size());
+        std::atomic_ref<uint8_t>(tree_registry.tree_id_initialized[tree_id.data]).store(1, std::memory_order_release);
+        return tree_registry.get(tree_id);
+      }
+    }
+  }
+  fmt::print(stderr, "Error reading tree {}: {}\n", tree_id.data, error.msg);
+  tree_registry.tree_load_failed = true;
+  return nullptr;
+}
+
 static tree_t &tree_cache_create_root_tree(tree_registry_t &tree_cache)
 {
   tree_cache.data.emplace_back(new tree_t());
@@ -156,7 +196,16 @@ static void sub_tree_increase_skips(tree_t &tree, int level, int skip)
   }
 }
 
-static void sub_tree_split_points_to_children(storage_handler_t &cache, input_storage_map_t &storage_map, points_collection_t &&points, int lod, const morton::morton192_t &node_min, points_collection_t (&children)[8])
+// A collapsed unit belongs to one leaf, and is whole there, until points added later split that leaf. Then
+// several leaves have a part of it, maybe in several trees, just as with a reader chunk: from here on it is
+// counted the same way.
+static void track_split_unit(tree_registry_t &tree_cache, input_data_id_t id, uint32_t unit_point_count)
+{
+  if (input_data_id_is_collapsed_leaf(id))
+    tree_cache.chunk_tree_refs.try_emplace(id, tree_registry_t::chunk_ref_t{1, unit_point_count});
+}
+
+static void sub_tree_split_points_to_children(tree_registry_t &tree_cache, storage_handler_t &cache, input_storage_map_t &storage_map, points_collection_t &&points, int lod, const morton::morton192_t &node_min, points_collection_t (&children)[8])
 {
   deref_on_destruct_t to_deref(storage_map);
   for (auto &p : points.data)
@@ -168,6 +217,7 @@ static void sub_tree_split_points_to_children(storage_handler_t &cache, input_st
     if (p_read.error.code != 0)
       continue;
 
+    track_split_unit(tree_cache, p.input_id, uint32_t(p_read.header.point_count));
     point_buffer_subdivide(p_read, storage_map, p, lod, node_min, children);
   }
   points = points_collection_t();
@@ -193,8 +243,9 @@ static void move_storage_locations_to_subtree(tree_registry_t &tree_cache, const
       child_created = true;
     }
     // Registry-global chunk lifetime: +1 when a tree map gains the unit, -1 when one loses it
-    // (net zero for a plain hand-off). LOD/collapsed units are per-tree, never tracked.
-    if (input_data_id_is_leaf(p.input_id) && !input_data_id_is_collapsed_leaf(p.input_id))
+    // (net zero for a plain hand-off). A collapsed unit is only here once its leaf was split, and is
+    // tracked from then on (track_split_unit). LOD units are per-tree, never tracked.
+    if (input_data_id_is_leaf(p.input_id))
     {
       auto refs = tree_cache.chunk_tree_refs.find(p.input_id);
       if (refs != tree_cache.chunk_tree_refs.end())
@@ -213,14 +264,35 @@ static void move_storage_locations_to_subtree(tree_registry_t &tree_cache, const
   }
 }
 
+// What an interior node shows is sampled from everything below it, so points that pass through it make its
+// LOD unit out of date. Without one, the next LOD pass makes the node again; every node that keeps its unit
+// is passed over. That is what makes adding points cost what the points cost and not what the dataset does.
+static void drop_node_lod(storage_handler_t &cache, tree_t &tree, int level, int skip)
+{
+  auto &collection = tree.data[level][skip];
+  for (auto &subset : collection.data)
+  {
+    // A node a LOD pass has reserved an id for but not written has nothing in the map.
+    if (!tree.storage_map.contains(subset.input_id))
+      continue;
+    auto [attributes_id, locations] = tree.storage_map.info(subset.input_id);
+    cache.note_blobs_freed(attributes_id, std::move(locations), uint32_t(collection.point_count), true);
+    tree.storage_map.dereference_discard(subset.input_id);
+  }
+  collection = {};
+}
+
 static void sub_tree_insert_points(tree_registry_t &tree_cache, storage_handler_t &cache, tree_id_t tree_id, const morton::morton192_t &min, int current_level, int skip, uint16_t current_name,
                                    points_collection_t &&points) // NOLINT(*-no-recursion)
 {
   auto *tree = tree_cache.get(tree_id);
-  // A finalized tree is immutable: its morton_max was proven below a committed done-morton
-  // watermark, so no input may route points into it ever again. Hitting this assert means the
-  // watermark overclaimed (registry ordering bug) -- fail loudly instead of corrupting a tree the
-  // upload/eviction tiers treat as frozen.
+  // A finalized tree takes no points: its morton_max was proven below a committed done-morton
+  // watermark, so no input of that conversion may route points into it ever again. Hitting this assert
+  // means the watermark overclaimed (registry ordering bug) -- fail loudly instead of corrupting a tree
+  // the upload/eviction tiers treat as frozen. The exception is a local dataset that is being added to,
+  // where nothing holds on to the sealed tree: it is opened again, and its pass seals it.
+  if (tree_cache.reopen_final_trees && tree_cache.tree_state[tree_id.data] == uint8_t(tree_state_t::final))
+    tree_cache.tree_state[tree_id.data] = uint8_t(tree_state_t::building);
   assert(tree_cache.tree_state[tree_id.data] == uint8_t(tree_state_t::building) && "point insert into finalized tree");
   tree->is_dirty = true;
   // Every tree the points pass through, not just the one tree_add_points was handed. Its caller
@@ -242,6 +314,8 @@ static void sub_tree_insert_points(tree_registry_t &tree_cache, storage_handler_
   assert(int(tree->mins[current_level].size() - 1) == skip || tree->mins[current_level][skip] < tree->mins[current_level][skip + 1]);
 
   auto &node = tree->nodes[current_level][skip];
+  if (node)
+    drop_node_lod(cache, *tree, current_level, skip);
   int lod = morton::morton_tree_level_to_lod(tree->magnitude, current_level);
   auto child_mask = morton::morton_get_child_mask(lod, points.min);
   assert(child_mask < 8);
@@ -260,7 +334,9 @@ static void sub_tree_insert_points(tree_registry_t &tree_cache, storage_handler_
       {
         uint16_t sub_tree_name = morton::morton_get_name(0, 0, child_mask);
         auto sub_tree_id = tree->sub_trees[sub_skip];
-        auto *sub_tree = tree_cache.get(sub_tree_id);
+        auto *sub_tree = tree_get_or_load(tree_cache, cache, sub_tree_id);
+        if (!sub_tree)
+          return;
         move_storage_locations_to_subtree(tree_cache, points, *tree, *sub_tree);
         sub_tree_insert_points(tree_cache, cache, sub_tree_id, new_min, 0, 0, sub_tree_name, std::move(points));
       }
@@ -313,12 +389,12 @@ static void sub_tree_insert_points(tree_registry_t &tree_cache, storage_handler_
     points_collection_t children_data[8];
     if (!node && tree->data[current_level][skip].point_count)
     {
-      sub_tree_split_points_to_children(cache, tree->storage_map, std::move(tree->data[current_level][skip]), lod, min, children_data);
+      sub_tree_split_points_to_children(tree_cache, cache, tree->storage_map, std::move(tree->data[current_level][skip]), lod, min, children_data);
       tree->data[current_level][skip].point_count = 0;
     }
     if (points.point_count)
     {
-      sub_tree_split_points_to_children(cache, tree->storage_map, std::move(points), lod, min, children_data);
+      sub_tree_split_points_to_children(tree_cache, cache, tree->storage_map, std::move(points), lod, min, children_data);
     }
 
     int child_count = 0;
@@ -354,7 +430,9 @@ static void sub_tree_insert_points(tree_registry_t &tree_cache, storage_handler_
         }
         else
         {
-          tree_t *sub_tree = tree_cache.get(tree->sub_trees[sub_skip]);
+          tree_t *sub_tree = tree_get_or_load(tree_cache, cache, tree->sub_trees[sub_skip]);
+          if (!sub_tree)
+            return;
           move_storage_locations_to_subtree(tree_cache, child_data, *tree, *sub_tree);
           sub_tree_insert_points(tree_cache, cache, sub_tree->id, new_min, 0, 0, sub_tree_name, std::move(child_data));
         }

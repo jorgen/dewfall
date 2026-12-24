@@ -106,13 +106,21 @@ void get_data_worker_t::work()
   dew_attributes_t file_attributes;
   std::vector<point_format_t> file_formats;
   std::vector<bool> dropped;
-  if (file.dropped_attributes)
+  if (file.dropped_attributes || file.kept_attributes)
   {
+    const auto is_dropped = [this](std::string_view name) {
+      if (file.dropped_attributes && std::ranges::find(*file.dropped_attributes, name) != file.dropped_attributes->end())
+        return true;
+      if (!file.kept_attributes || std::ranges::find(*file.kept_attributes, name) != file.kept_attributes->end())
+        return false;
+      file.left_out->post_event(std::string(name));
+      return true;
+    };
     dew_attributes_t kept;
     for (auto &attribute : tmp_attributes.attributes)
     {
       const std::string_view name(attribute.name, attribute.name_size);
-      dropped.push_back(std::ranges::find(*file.dropped_attributes, name) != file.dropped_attributes->end());
+      dropped.push_back(is_dropped(name));
       dew_attributes_add_attribute(&file_attributes, attribute.name, attribute.name_size, attribute.type, attribute.components);
       file_formats.emplace_back(attribute.type, attribute.components);
       if (!dropped.back())
@@ -287,6 +295,7 @@ void point_reader_t::about_to_block()
       file_error_t file_error;
       file_error.error = std::move(*input_reader->error);
       file_error.input_id = input_reader->file.id;
+      _failed_files.fetch_add(1, std::memory_order_acq_rel);
       _file_errors.post_event(std::move(file_error));
     }
 

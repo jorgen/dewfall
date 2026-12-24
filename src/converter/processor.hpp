@@ -70,10 +70,11 @@ struct destination_config_t
 };
 
 class frustum_tree_walker_t;
+struct pre_init_work_result_t;
 class processor_t : public vio::about_to_block_t
 {
 public:
-  processor_t(std::string url, file_existence_requirement_t existence_requirement, dew_error_t &error, const destination_config_t &destination = {});
+  processor_t(std::string url, file_existence_requirement_t existence_requirement, dew_error_t &error, const destination_config_t &destination = {}, bool truncate = false);
   ~processor_t();
   dew_error_t upgrade_to_write(bool truncate);
   void set_pre_init_tree_config(const tree_config_t &tree_config);
@@ -97,6 +98,9 @@ public:
   void set_converter_callbacks(const dew_converter_file_convert_callbacks_t &convert_callbacks);
   // Of the files added from now on. The list is replaced and never changed, as the files being read hold it.
   void drop_attribute(std::string_view name);
+  // Of the files added from now on, take only the attributes the dataset has at this moment. The ones that
+  // are left out are named through the warning callback, each once. No effect on an empty dataset.
+  void set_known_attributes_only(bool value);
   void add_files(std::vector<std::pair<std::unique_ptr<char[]>, uint32_t>> &&input_files);
   void walk_tree(frustum_tree_walker_t &walker);
   tree_config_t tree_config();
@@ -134,6 +138,8 @@ public:
   bool _tree_scale_explicit = false;
   std::mutex _dropped_mutex;
   std::shared_ptr<const std::vector<std::string>> _dropped_attributes;
+  std::shared_ptr<const std::vector<std::string>> _kept_attributes; // null: all
+  std::vector<std::string> _left_out_attributes;                    // named to the caller already
   double _source_scale_adopted = 0.0;
 
   void about_to_block() override;
@@ -172,6 +178,20 @@ private:
   std::atomic_bool _shutting_down = false;
   morton::morton192_t _lod_done_morton = {};
   morton::morton192_t _current_lod_target_morton = {};
+  uint64_t _lod_passes_started = 0;
+  uint32_t _file_errors_handled = 0;
+
+  // Adding to a dataset whose last pass covered everything. There is no part of it left for a watermark to
+  // rise through, so the files are all put in the tree first and then one pass makes what they changed
+  // and commits. _extending is until that pass starts, _extension_pass until it ends.
+  bool _extending = false;
+  bool _extension_pass = false;
+  // An extension went wrong, and the converter takes no more input: what it has in memory is not the
+  // dataset any more, which on disk is as it was.
+  bool _extension_failed = false;
+  // Set at open: why the dataset cannot be added to, or empty.
+  std::string _not_extendable;
+  bool _opened_without_inputs = false;
 
   bool _idle;
   int _new_file_events_sent;
@@ -217,6 +237,8 @@ private:
   vio::event_pipe_t<void> _storage_index_write_done;
   vio::event_pipe_t<dew_error_t> _storage_handler_error;
   vio::event_pipe_t<input_data_id_t> _tree_done_with_input;
+  vio::event_pipe_t<dew_error_t> _lod_pass_failed;
+  vio::event_pipe_t<std::string> _attribute_left_out;
 
   vio::thread_with_event_loop_t _input_event_loop_thread;
   vio::event_loop_t &_input_event_loop;
@@ -229,7 +251,9 @@ private:
   std::vector<std::string> _cached_attribute_names;
 
   void handle_new_files(std::vector<std::pair<std::unique_ptr<char[]>, uint32_t>> &&new_files);
-  vio::task_t<void> do_handle_new_files(std::vector<std::pair<input_data_id_t, input_name_ref_t>> file_refs, tree_config_t tree_config);
+  vio::task_t<void> do_handle_new_files(std::vector<std::pair<input_data_id_t, input_name_ref_t>> file_refs, tree_config_t tree_config, bool extending);
+  // False if the files were refused, in which case they are forgotten too.
+  bool check_files_against_dataset(const std::vector<std::expected<pre_init_work_result_t, vio::error_t>> &results, const std::vector<std::pair<input_data_id_t, input_name_ref_t>> &file_refs, bool extending);
   void handle_input_init_done(std::tuple<input_data_id_t, attributes_id_t, dew_converter_header_t> &&event);
   void handle_sub_added(input_data_id_t &&event);
   void handle_sorted_points(sorted_chunk_t &&event);
@@ -240,5 +264,16 @@ private:
   void handle_points_written(const storage_header_t &header, attributes_id_t attributes, std::vector<storage_location_t> &&locations);
   void handle_tree_done_with_input(input_data_id_t &&events);
   void maybe_start_lod();
+  void handle_lod_pass_failed(dew_error_t &&error);
+  void handle_attribute_left_out(std::string &&name);
+  void warn(const std::string &message);
+  // Why files cannot be added to this dataset now that it is done, or empty.
+  std::string refuse_extension();
+  bool all_or_nothing()
+  {
+    return !_tree_handler.is_mutable();
+  }
+  // If files are being added all or nothing, make it nothing.
+  void fail_extension();
 };
 } // namespace dew::converter

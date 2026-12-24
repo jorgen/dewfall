@@ -56,20 +56,6 @@ static input_data_id_t next_collapsed_id(tree_registry_t &tree_registry)
   return ret;
 }
 
-// A leaf already in collapsed shape needs no work: one subset spanning a whole unit that is this
-// leaf's own (a collapsed unit, or a reader chunk covering exactly this leaf -- point counts from
-// the registry's chunk table; a chunk without an entry is from a pre-v3 cache and gets rewritten).
-static bool leaf_is_collapsed_shape(const tree_registry_t &tree_registry, const points_collection_t &collection)
-{
-  if (collection.data.size() != 1 || collection.data[0].offset.data != 0 || uint64_t(collection.data[0].count.data) != collection.point_count)
-    return false;
-  auto id = collection.data[0].input_id;
-  if (input_data_id_is_collapsed_leaf(id))
-    return true;
-  auto refs = tree_registry.chunk_tree_refs.find(id);
-  return refs != tree_registry.chunk_tree_refs.end() && refs->second.point_count == collection.data[0].count.data;
-}
-
 void tree_collapse_runner_t::collapse_for_pass(const morton::morton192_t &target, std::function<void()> on_done)
 {
   assert(_jobs.empty() && "one collapse pass at a time");
@@ -380,17 +366,27 @@ void tree_collapse_runner_t::apply_results()
       const bool had = tree->storage_map.contains(id);
       auto attrib_locations = tree->storage_map.dereference(id);
       const bool erased = had && !tree->storage_map.contains(id);
-      if (!erased || !input_data_id_is_leaf(id) || input_data_id_is_collapsed_leaf(id))
+      if (!erased || !input_data_id_is_leaf(id))
         continue;
       auto refs = _tree_registry.chunk_tree_refs.find(id);
       if (refs == _tree_registry.chunk_tree_refs.end())
-        continue; // pre-v3 cache: chunk lifetime unknown, never freed
+      {
+        // A collapsed unit that was never split is this leaf's alone; points added since are what it is
+        // merged with now. A reader chunk without an entry is from a pre-v3 cache: lifetime unknown,
+        // never freed.
+        if (input_data_id_is_collapsed_leaf(id))
+        {
+          _storage.note_blobs_freed(attrib_locations.first, attrib_locations.second, subset.count.data, false);
+          tree->storage_map.restore_discarded(std::move(attrib_locations.second));
+        }
+        continue;
+      }
       assert(refs->second.tree_count > 0);
       if (--refs->second.tree_count == 0)
       {
         // The chunk's write was counted in the compression stats; it is dead now -- uncount it so a
         // fresh conversion doesn't report its source data twice (chunk + collapsed unit).
-        _storage.note_source_blobs_freed(attrib_locations.first, attrib_locations.second, refs->second.point_count);
+        _storage.note_blobs_freed(attrib_locations.first, attrib_locations.second, refs->second.point_count, false);
         tree->storage_map.restore_discarded(std::move(attrib_locations.second));
         _tree_registry.chunk_tree_refs.erase(refs);
       }

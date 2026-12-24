@@ -335,6 +335,12 @@ DEW_CONVERTER_EXPORT void dew_converter_set_lod_all_attributes(struct dew_conver
  * is. Returns 0 and changes nothing for the position ("xyz"), which every point has to have. */
 DEW_CONVERTER_EXPORT uint8_t dew_converter_drop_attribute(struct dew_converter_t *converter, const char *name, uint32_t name_size);
 
+/* Take only the attributes the dataset has at this moment, from files added after the call: what else they
+ * have is left out, and each name that is comes once through the warning callback. For adding files to a
+ * dataset that is to stay as it is, only larger. Without it, an attribute the dataset has not is added
+ * with the points that have it, and reads as zero for the others. No effect on a new dataset. */
+DEW_CONVERTER_EXPORT void dew_converter_set_known_attributes_only(struct dew_converter_t *converter, uint8_t known_only);
+
 /* Keep the dataset MUTABLE: do not seal it when the input runs out.
  *
  * Normally a tree is sealed as soon as the converter can prove no more points can land in its morton
@@ -356,8 +362,8 @@ DEW_CONVERTER_EXPORT uint8_t dew_converter_is_mutable(struct dew_converter_t *co
  *
  * Blocks until everything in flight has landed, every eligible tree has been marked final, and the
  * upload backlog has drained. After this the dataset is exactly what an ordinary conversion
- * produces, and it will no longer accept new input -- a later add_data_file routes points into
- * finalized trees, which is a hard error.
+ * produces. A local one still takes more files (see dew_converter_add_data_file); one that was shipped
+ * does not.
  *
  * Idempotent-ish: calling it on a dataset that is not mutable simply drains, like wait_idle. */
 //= blocking
@@ -433,6 +439,17 @@ DEW_CONVERTER_EXPORT void dew_converter_commit_attributes(struct dew_converter_t
 // Must be called before dew_converter_add_data_file.
 DEW_CONVERTER_EXPORT void dew_converter_set_read_chunk_bytes(struct dew_converter_t *converter, uint64_t bytes);
 
+// Add input files, by name. More can be added while others are converted, and to a local dataset that is
+// finished: open it with dew_open_file_semantics_open_existing and add to it. Then only the leaves that get
+// points and the nodes above them are written again, wherever the points lie, and
+//  - the files of the call are added in one commit once all of them are read, or, if one of them cannot
+//    be, not at all: the dataset stays what it was, and the converter has to be opened again. (Files added
+//    to a mutable dataset are taken as in a conversion, without those that fail.)
+//  - a name the dataset has already is not read again, which makes a job that was interrupted safe to
+//    repeat. The name is the one given here: another path to the same file is another name.
+//  - the dataset keeps its scale, origin and node point limit.
+// A dataset that has been uploaded, or is in a bucket or a directory, is refused with an error.
+//
 // May block on ingest backpressure, so Python bindings must release the GIL around it.
 //= arrays: buffers[buffer_count]
 //= blocking

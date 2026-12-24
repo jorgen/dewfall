@@ -91,9 +91,16 @@ public:
   // False if the tree loop did not service the request; the caller must treat that as a failed
   // amend, not a partial one -- the blobs are already written but nothing points at them yet.
   [[nodiscard]] bool append_storage_units(std::vector<storage_unit_append_t> &&appends);
-  // Re-open the LOD pyramid from `floor` upward, so an input added to an already-LOD-ed dataset is
-  // covered. Only the floor moves; the pass target stays terminal. See the definition.
-  void lower_lod_floor(const morton::morton192_t &floor);
+  // Points are about to be added to a dataset whose last pass covered everything. From here on they may
+  // land in a sealed tree, which opens it again. With all_or_nothing no pass of the extension commits
+  // once anything went wrong, so the dataset stays what it was. Any thread, before the points come.
+  void begin_extension(bool all_or_nothing);
+  // Points may land in a sealed tree (see begin_extension), but passes and errors are as in a conversion.
+  void allow_adding_to_sealed_trees() { _reopen_final_trees.store(true, std::memory_order_release); }
+  [[nodiscard]] bool abandoned() const { return _abandoned.load(std::memory_order_acquire); }
+  // Commit nothing more: what is in memory is not to become the dataset. Points still on their way are let
+  // go of. Any thread; there is no way back but to open the dataset again.
+  void abandon() { _abandoned.store(true, std::memory_order_release); }
   void set_tree_initialization_config(const tree_config_t &config);
   void set_tree_initialization_scale(double scale);
   // Move the octree's origin down so that `min` is above it, on the axes where it is not.
@@ -120,19 +127,19 @@ public:
   // Thread-safe: posts to the tree loop. The pass target/generator state belong to the tree loop,
   // which may be mid-checkpoint (serialize chain, band emission) when the processor advances the
   // watermark -- a direct cross-thread call raced that state and could quiesce the pass.
-  void generate_lod(const morton::morton192_t &max);
+  // Every pass ends in passes_committed() going up, or in the pass-failed callback.
+  void generate_lod(const morton::morton192_t &max, bool extension = false);
+  // Called on the tree loop when a pass could not be committed. Install before any file is added.
+  void set_pass_failed_callback(std::function<void(dew_error_t &&)> callback) { _on_pass_failed = std::move(callback); }
   // Cache-pressure checkpoint: serialize + commit WITHOUT promoting the pending pass watermark (no
   // LOD pass completed; marking against an in-flight target would finalize trees whose LOD writes
   // haven't landed). Safe to call from any thread; debounced by the serialize-in-flight guard.
   void request_checkpoint();
-  // Watermark of the last checkpoint whose index write COMMITTED. The processor compares this
-  // against its in-flight LOD target to tell a pass-concluding commit apart from a cache-pressure
-  // checkpoint that landed mid-pass (which must NOT conclude the pass). Any-thread safe.
-  morton::morton192_t last_committed_watermark() const
-  {
-    std::unique_lock<std::mutex> lock(_committed_watermark_mutex);
-    return _last_committed_watermark;
-  }
+  // How many of the passes started by generate_lod are in a checkpoint whose index write COMMITTED. The
+  // processor compares this with how many it started to tell a pass-concluding commit apart from a
+  // cache-pressure checkpoint that landed mid-pass (which must NOT conclude the pass). A count and not
+  // the watermark, which stays terminal from the first pass over everything on. Any-thread safe.
+  [[nodiscard]] uint64_t passes_committed() const { return _passes_committed.load(std::memory_order_acquire); }
   // Installed by the processor: returns the serialized input_data_source_registry snapshot to embed
   // in the registry blob (v2) at each checkpoint. Called on the tree loop; must be thread-safe.
   void set_input_registry_snapshot_provider(std::function<std::vector<uint8_t>()> provider);
@@ -160,13 +167,17 @@ public:
 
 private:
   void handle_add_points(storage_header_t &&header, attributes_id_t &&attributes_id, std::vector<storage_location_t> &&storage);
-  void handle_generate_lod(morton::morton192_t &&max);
+  void insert_points(const storage_header_t &header, attributes_id_t attributes_id, std::vector<storage_location_t> &&storage);
+  // Insert what came while a pass or a checkpoint could not have it.
+  void insert_deferred_points();
+  void fail_pass(dew_error_t &&error);
+  void handle_generate_lod(morton::morton192_t &&max, bool &&extension);
   void handle_serialize_trees();
   void handle_checkpoint_request();
   // Launch do_serialize_trees with the in-flight guard (tree loop only). Overlapping triggers (LOD
   // completion vs cache-pressure requests) coalesce into a rerun instead of racing the chain.
   void launch_serialize_chain();
-  vio::task_t<void> do_serialize_trees();
+  vio::task_t<dew_error_t> do_serialize_trees();
   void handle_deserialize_tree(tree_id_t &&tree_id, serialized_tree_t &&data);
   void handle_request_aabb(std::function<void(double *, double *)> &&function);
   void handle_request_root();
@@ -218,8 +229,28 @@ private:
   // Serialize-chain guard (tree loop only): checkpoint triggers arriving mid-chain coalesce.
   bool _serialize_in_flight = false;
   bool _serialize_rerun = false;
-  mutable std::mutex _committed_watermark_mutex;
-  morton::morton192_t _last_committed_watermark = {};
+  // Passes, counted. Started and generated belong to the tree loop. A pass is over when its checkpoint
+  // has committed or failed; until then points below its target wait in _deferred_points, because the
+  // pass holds on to nodes by index and its checkpoint is to have only what the pass has seen.
+  uint64_t _passes_started = 0;
+  uint64_t _passes_generated = 0;
+  uint64_t _passes_over = 0;
+  std::atomic<uint64_t> _passes_committed{0};
+  bool _pass_is_extension = false;
+  std::function<void(dew_error_t &&)> _on_pass_failed;
+  struct deferred_points_t
+  {
+    storage_header_t header;
+    attributes_id_t attributes_id;
+    std::vector<storage_location_t> storage;
+  };
+  std::vector<deferred_points_t> _deferred_points;
+  // Adding to a dataset that was done (see begin_extension).
+  std::atomic<bool> _reopen_final_trees{false};
+  std::atomic<bool> _all_or_nothing{false};
+  std::atomic<bool> _abandoned{false};
+  std::atomic<uint32_t> _blob_errors_before_extension{0};
+  bool _extension_begun = false; // the processor's loop only
   // Upload tier (tree loop only, except the sink itself which must be thread-safe).
   std::function<void(band_job_t &&)> _band_sink;
   uint32_t _next_band_id = 0;
@@ -265,7 +296,7 @@ private:
 
 public:
   vio::event_pipe_t<storage_header_t, attributes_id_t, std::vector<storage_location_t>> add_points;
-  vio::event_pipe_t<morton::morton192_t> _generate_lod_pipe;
+  vio::event_pipe_t<morton::morton192_t, bool> _generate_lod_pipe;
   vio::event_pipe_t<void> _serialize_trees;
   vio::event_pipe_t<void> _checkpoint_request;
   vio::event_pipe_t<tree_id_t, serialized_tree_t> _deserialize_tree;

@@ -20,6 +20,7 @@
 #include "memory_writer.hpp"
 #include "morton_tree_coordinate_transform.hpp"
 
+#include <algorithm>
 #include <cstring>
 #include <mutex>
 
@@ -72,8 +73,28 @@ input_data_reference_t input_data_source_registry_t::register_file(std::unique_p
     auto &item = kv.second;
     if (item.name_length == name_length && memcmp(item.name.get(), name.get(), name_length) == 0)
     {
-      if (already_done && item.read_finished && item.inserted_into_tree == item.sub_count)
+      const bool done = item.read_finished && item.inserted_into_tree == item.sub_count;
+      if (done && item.sub_count == 0)
+      {
+        // Settled without a single point: the file could not be read. Taking its name for its data would
+        // keep it out of the dataset for good, so it is a new file.
+        item.read_started = false;
+        item.read_finished = false;
+        item.pre_init_settled = false;
+        memset(&item.input_order, 0, sizeof(item.input_order));
+        _input_data_id_done_count--;
+        const auto sorted = std::find(_sorted_input_sources.begin(), _sorted_input_sources.end(), kv.first);
+        if (sorted != _sorted_input_sources.end())
+        {
+          if (uint32_t(sorted - _sorted_input_sources.begin()) < _done_prefix_index)
+            _done_prefix_index--;
+          _sorted_input_sources.erase(sorted);
+        }
+        _unsorted_input_sources_dirty = true;
+      }
+      else if (already_done && (done || item.added_this_session))
         *already_done = true;
+      item.added_this_session = true;
       return {item.input_id, {item.name.get(), item.name_length}};
     }
   }
@@ -84,6 +105,7 @@ input_data_reference_t input_data_source_registry_t::register_file(std::unique_p
   // forever and stall incremental LOD generation. (morton_max correctly starts at 0.)
   morton::morton_init_max(item.morton_min);
   item.input_id = input_id;
+  item.added_this_session = true;
   item.name = std::move(name);
   item.name_length = name_length;
   item.attribute_id = {0};
@@ -171,6 +193,39 @@ void input_data_source_registry_t::handle_file_failed(input_data_id_t id)
     return;
   item.read_finished = true;
   _input_data_id_done_count++;
+}
+
+void input_data_source_registry_t::forget(const std::vector<input_data_id_t> &ids)
+{
+  std::unique_lock<std::mutex> lock(_mutex);
+  for (auto id : ids)
+  {
+    const auto it = _registry.find(id.data);
+    if (it != _registry.end() && !it->second.read_started && !it->second.read_finished)
+      _registry.erase(it);
+  }
+  _unsorted_input_sources_dirty = true;
+}
+
+void input_data_source_registry_t::cancel_undispatched()
+{
+  std::unique_lock<std::mutex> lock(_mutex);
+  for (auto &[id, item] : _registry)
+  {
+    if (item.read_started || item.read_finished)
+      continue;
+    item.pre_init_settled = true;
+    item.read_started = true;
+    item.read_finished = true;
+    _input_data_id_done_count++;
+  }
+  _unsorted_input_sources_dirty = true;
+}
+
+uint32_t input_data_source_registry_t::file_count() const
+{
+  std::unique_lock<std::mutex> lock(_mutex);
+  return uint32_t(_registry.size());
 }
 
 void input_data_source_registry_t::handle_tree_done_with_input(input_data_id_t id)

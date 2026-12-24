@@ -38,6 +38,11 @@ tree_id_t tree_initialize(tree_registry_t &tree_registry, storage_handler_t &cac
 
 // Insert a chunk into an existing tree, subdividing and (if the chunk falls outside the current
 // root) reparenting as needed. Returns the possibly-new root id.
+// The tree, read from storage first if it is not in memory yet: a reopened dataset has its trees read as
+// they are needed. Null if it cannot be read, which tree_load_failed then says for the whole registry.
+// Tree loop only; blocks on the read.
+tree_t *tree_get_or_load(tree_registry_t &tree_registry, storage_handler_t &cache, tree_id_t tree_id);
+
 tree_id_t tree_add_points(tree_registry_t &tree_registry, storage_handler_t &cache, const tree_id_t &tree_id, const storage_header_t &header, attributes_id_t attributes_id, std::vector<storage_location_t> &&locations);
 
 } // namespace dew::converter

@@ -211,6 +211,11 @@ public:
   [[nodiscard]] int peak_reads_in_flight() const { return _peak_reads_in_flight.load(std::memory_order_acquire); }
   void reset_peak_reads_in_flight() { _peak_reads_in_flight.store(0, std::memory_order_release); }
 
+  // Blobs that could not be read or written so far, counted before the request that asked is completed.
+  // The error pipe tells the processor what went wrong; whoever is about to commit cannot wait for it.
+  [[nodiscard]] uint32_t blob_error_count() const { return _blob_errors.load(std::memory_order_acquire); }
+  void note_blob_error() { _blob_errors.fetch_add(1, std::memory_order_acq_rel); }
+
   void set_read_cache_size(uint64_t max_bytes);
   void set_decompressed_cache_size(uint64_t max_bytes);
   uint64_t read_cache_current_bytes();
@@ -235,6 +240,7 @@ private:
   // this out before destroying the backend under one of them.
   std::atomic<int> _reads_in_flight{0};
   std::atomic<int> _peak_reads_in_flight{0};
+  std::atomic<uint32_t> _blob_errors{0};
   perf_stats_t &_perf_stats;
   vio::event_pipe_t<dew_error_t> &_storage_error;
   vio::event_pipe_t<std::shared_ptr<read_request_t>, storage_location_t> _read_request_pipe;

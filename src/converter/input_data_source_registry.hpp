@@ -52,6 +52,7 @@ struct input_data_source_impl_t
   // both retire paths bump _input_data_id_done_count. The count overshoots _registry.size(), so
   // all_inserted_into_tree() is false forever and the processor never goes idle.
   bool pre_init_settled = false;
+  bool added_this_session = false; // not persisted
   uint8_t approximate_point_size_bytes = 0;
   uint32_t inserted_into_tree = 0;
   uint32_t sub_count = 0;
@@ -88,8 +89,8 @@ public:
   input_data_source_registry_t();
 
   // Registers (or, on resume, re-finds by name) an input file. `already_done` (optional out) is set
-  // when the file completed in an earlier session per the restored snapshot -- the caller must then
-  // skip reading it (its points are already in the committed tree).
+  // when the file completed in an earlier session per the restored snapshot, or was added before in this
+  // one -- the caller must then skip reading it (its points are in the tree, or on their way there).
   input_data_reference_t register_file(std::unique_ptr<char[]> &&name, uint32_t name_length, bool *already_done = nullptr);
   void register_pre_init_result(const tree_config_t &tree_config, input_data_id_t id, bool found_min, double (&min)[3], uint64_t approximate_point_count, uint8_t approximate_point_size_bytes, uint64_t input_file_size_bytes);
   void handle_input_init(input_data_id_t id, attributes_id_t attributes_id, dew_converter_header_t public_header);
@@ -99,10 +100,15 @@ public:
   void handle_reading_done(input_data_id_t id);
   void handle_tree_done_with_input(input_data_id_t id);
   void handle_file_failed(input_data_id_t id);
+  // Take back files that were registered and never dispatched, as if they had not been added.
+  void forget(const std::vector<input_data_id_t> &ids);
+  // Settle every file that is not dispatched yet, so that none of them is.
+  void cancel_undispatched();
   bool all_inserted_into_tree() const;
 
   std::optional<input_data_next_input_t> next_input_to_process();
   uint64_t get_approximate_size(input_data_id_t id);
+  uint32_t file_count() const;
 
   std::optional<morton::morton192_t> get_done_morton();
 

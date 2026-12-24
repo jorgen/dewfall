@@ -861,11 +861,8 @@ TEST_CASE("amend: several add_data_file calls in one session are safe without dr
   MESSAGE("two separate add_data_file calls, no drain between: ", points, " points");
   REQUIRE(points == 2 * k_amend_points);
 
-  // The NEGATIVE half, measured but not asserted here because it aborts the process rather than
-  // failing: the same two calls with a dew_converter_wait_idle between them dies on
-  // tree_build.cpp's "point insert into finalized tree". Draining runs the terminal pass, which
-  // seals every tree; the second input then has nowhere to go. So the rule for an ingest loop is
-  // "add as many batches as you like, drain exactly once at the end".
+  // With a dew_converter_wait_idle between them the second call adds to a dataset that is finished, which
+  // extend_tests.cpp is about.
 
   std::remove(path);
 }
@@ -874,9 +871,8 @@ TEST_CASE("amend: several add_data_file calls in one session are safe without dr
 // 9. Mutable datasets: ingest that spans sessions.
 
 // A tree is normally sealed as soon as the done-morton watermark proves nothing more can land in
-// it, and sealing is what makes it uploadable and then evictable -- which is also what makes it
-// impossible to add to. Test 8 above measures the consequence: reopen a finished dataset, add a new
-// input, and tree_build aborts on "point insert into finalized tree".
+// it, and sealing is what makes it uploadable and then evictable. A sealed tree of a local
+// dataset is opened again when points are added to it (extend_tests.cpp); a mutable dataset never seals.
 //
 // dew_converter_set_mutable holds that gate open. Trees stay `building`, no band is emitted, and
 // nothing is uploaded until dew_converter_finalize. Collapse and LOD still run and no reader
@@ -940,14 +936,8 @@ TEST_CASE("mutable: the mode survives closing and reopening the dataset")
 
 TEST_CASE("mutable: a second session can add a new input to an existing dataset")
 {
-  // The sequence that aborts without mutable mode (test 8 records that abort). Three pieces have to
-  // be in place, and each failed differently while they were not:
-  //   * the deferred seal -- otherwise the second insert aborts on "point insert into finalized tree";
-  //   * every tree resident on open -- otherwise the insert path segfaults on a lazily-loaded null;
-  //   * the LOD watermarks reset on reopen -- otherwise no pass fires, so no checkpoint is written,
-  //     and the second session's points reach the tree and are discarded (it returned 8000, not 16000).
-  // THE POINT OF THE WHOLE MODE, and the exact sequence that aborts without it (test 8 records the
-  // abort). Two inputs, two separate converter sessions, the dataset closed in between.
+  // Two inputs, two separate converter sessions, the dataset closed in between, and nothing sealed at the
+  // end of either.
   constexpr const char *path = "attribute_amend_mutable_grow.dew";
   std::remove(path);
 
@@ -956,7 +946,7 @@ TEST_CASE("mutable: a second session can add a new input to an existing dataset"
   MESSAGE("session 1: ", after_first, " points");
   REQUIRE(after_first == k_amend_points);
 
-  // Reopened, and the trees are still building -- so this insert lands instead of aborting.
+  // Reopened, and the trees are still building -- so this insert lands.
   REQUIRE(add_one_input_mutable(path, k_plain_name, dew_open_file_semantics_open_existing));
   const uint64_t after_second = query_point_count(path);
   MESSAGE("session 2: ", after_second, " points");

@@ -352,6 +352,11 @@ uint8_t dew_converter_drop_attribute(dew_converter_t *converter, const char *nam
   return 1;
 }
 
+void dew_converter_set_known_attributes_only(dew_converter_t *converter, uint8_t known_only)
+{
+  converter->processor.set_known_attributes_only(known_only != 0);
+}
+
 void dew_converter_set_mutable(dew_converter_t *converter, uint8_t is_mutable)
 {
   converter->processor.set_mutable(is_mutable != 0);

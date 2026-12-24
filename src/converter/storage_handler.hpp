@@ -143,9 +143,15 @@ public:
   // Upload tier: a band committed; mark its blobs uploaded in the cache tier (thread-safe; hops to
   // the storage loop). Each pair is (cache blob offset, bucket pack location).
   void note_blobs_uploaded(std::vector<std::pair<uint64_t, storage_location_t>> &&blobs);
-  // Leaf collapse freed a source chunk's blobs: remove their contribution from the compression stats
-  // (thread-safe; hops to the storage loop where the stats live).
-  void note_source_blobs_freed(attributes_id_t attributes_id, std::vector<storage_location_t> locations, uint32_t point_count);
+  // A unit's blobs were freed (a source chunk that was collapsed, a LOD node that is made again): remove
+  // their contribution from the compression stats (thread-safe; hops to the storage loop where the stats
+  // live).
+  void note_blobs_freed(attributes_id_t attributes_id, std::vector<storage_location_t> locations, uint32_t point_count, bool is_lod);
+  // Blobs that could not be read or written so far. Counted before whoever asked for the blob is told, so
+  // work that is done has its failures in here.
+  [[nodiscard]] uint32_t blob_error_count() const { return _reader.blob_error_count(); }
+  // Whether the dataset is a local packed file that is not the cache of one in a bucket.
+  [[nodiscard]] bool is_local_dataset();
   // Block until every already-posted storage-loop task has run (FIFO barrier). NOT wasm-safe
   // (single-threaded); destination-mode teardown only.
   void drain_posted_events();
@@ -186,7 +192,7 @@ private:
   void handle_write_tree_registry(serialized_tree_registry_t &&serialized_trr, std::function<void(storage_location_t, dew_error_t &&error)> &&done);
   void handle_write_blob_locations_and_update_header(storage_location_t &&new_tree_registry_location, std::vector<storage_location_t> &&old_locations, std::function<void(dew_error_t &&error)> &&done);
 
-  vio::task_t<void> do_write(const std::shared_ptr<uint8_t[]> &data, const storage_location_t &location);
+  vio::task_t<dew_error_t> do_write(const std::shared_ptr<uint8_t[]> &data, const storage_location_t &location);
   vio::task_t<void> do_write_events(storage_header_t header, attributes_id_t attributes_id, attribute_buffers_t attribute_buffers,
                                     std::function<void(const storage_header_t &, attributes_id_t, std::vector<storage_location_t> &&, const dew_error_t &error)> done);
   void handle_write_attributes(std::tuple<std::vector<attribute_write_t>, std::function<void(std::vector<storage_location_t> &&, const dew_error_t &)>> &&event);
@@ -210,7 +216,10 @@ private:
   std::atomic<bool> _checkpoint_requested{false};
   compression_stats_t _compression_stats;
   perf_stats_t::deserialized_perf_stats_t _deserialized_perf_stats{};
+  // Of the inputs of this session. What the ones before it had is only known in sum.
   std::set<uint32_t> _seen_input_files;
+  uint32_t _earlier_input_files = 0;
+  uint64_t _earlier_input_bytes = 0;
   ankerl::unordered_dense::map<uint32_t, uint64_t> _input_file_sizes;
 
   vio::event_pipe_t<void> &_index_written;
@@ -242,6 +251,8 @@ struct read_only_points_t
     if (error.code != 0)
       return;
     deserialize_points(read_request->buffer_info, header, data, error);
+    if (error.code != 0)
+      storage_handler.reader().note_blob_error();
   }
   ~read_only_points_t()
   {

@@ -49,6 +49,8 @@ struct get_points_file_t
   input_name_ref_t filename;
   dew_converter_file_convert_callbacks_t callbacks;
   std::shared_ptr<const std::vector<std::string>> dropped_attributes; // by name; null for none
+  std::shared_ptr<const std::vector<std::string>> kept_attributes;    // by name; what is not here is dropped too; null for no limit
+  vio::event_pipe_t<std::string> *left_out = nullptr;                 // told of each name that was dropped for not being in kept_attributes
 };
 
 struct sorted_chunk_t
@@ -197,7 +199,12 @@ public:
 
   void about_to_block() override;
 
+  // Files that ended in an error so far. Counted before their done event is posted, so that whoever acts
+  // on all files being done knows of an error event that is still on its way in the other pipe.
+  [[nodiscard]] uint32_t failed_file_count() const { return _failed_files.load(std::memory_order_acquire); }
+
 private:
+  std::atomic<uint32_t> _failed_files{0};
   void handle_new_files(tree_config_t &&tree_config, get_points_file_t &&new_file);
   void handle_unsorted_points(unsorted_points_event_t &&unsorted_points);
 

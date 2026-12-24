@@ -325,8 +325,8 @@ std::shared_ptr<read_request_t> blob_reader_t::read(storage_location_t location,
       // cache hit inline here is what spikes "Refine" -- a camera move that re-exposes many still-cached blobs
       // fires dozens of decompresses in one frame. Hand it to the shared pool instead; the request completes
       // (is_done() flips) when the worker lands, one/few frames later, off the render thread. The pool is
-      // drained at teardown (~processor thread_pool.join), and this task touches neither backend nor loop.
-      _thread_pool.enqueue_detached([ret, data = cv.compressed_data, size = cv.compressed_size]() {
+      // drained at teardown (~processor thread_pool.join), and this task touches neither backend nor loop, only the error count.
+      _thread_pool.enqueue_detached([this, ret, data = cv.compressed_data, size = cv.compressed_size]() {
         auto decompressed = decompress_any(data.get(), size);
         if (decompressed.error.code == 0)
         {
@@ -337,6 +337,7 @@ std::shared_ptr<read_request_t> blob_reader_t::read(storage_location_t location,
         else
         {
           ret->error = std::move(decompressed.error);
+          note_blob_error();
         }
         complete_read_request(*ret);
       });
@@ -361,6 +362,7 @@ std::shared_ptr<read_request_t> blob_reader_t::read(storage_location_t location,
       else
       {
         ret->error = std::move(decompressed.error);
+        note_blob_error();
       }
     }
     else
@@ -413,6 +415,7 @@ vio::task_t<void> blob_reader_t::do_read_request(std::shared_ptr<read_request_t>
     // read means the produced dataset cannot be trusted -- e.g. an unreachable destination for a
     // spilled blob). Readers must still check per-request errors and skip, never dereference.
     read_request->error = result;
+    note_blob_error();
     _storage_error.post_event(std::move(result));
   }
   else
@@ -452,6 +455,7 @@ vio::task_t<void> blob_reader_t::do_read_request(std::shared_ptr<read_request_t>
       else
       {
         read_request->error = std::move(decompressed.error);
+        note_blob_error();
       }
     }
   }

@@ -26,6 +26,7 @@
 
 #include "loop_quiesce.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -245,33 +246,15 @@ bool tree_handler_t::append_storage_units(std::vector<storage_unit_append_t> &&a
     std::chrono::milliseconds(60000));
 }
 
-void tree_handler_t::lower_lod_floor(const morton::morton192_t &floor)
+void tree_handler_t::begin_extension(bool all_or_nothing)
 {
-  // Re-open the LOD pyramid from `floor` upward so a newly added input is covered.
-  //
-  // On a dataset whose inputs all finished, every watermark sits at the all-0xFF terminal. Left
-  // there, maybe_start_lod's `done_morton > _lod_done_morton` gate never fires -- and since the
-  // checkpoint that persists a session IS a pass concluding, the new points reach the tree and are
-  // then discarded. Lowering re-arms the ordinary machinery; no bespoke pass is needed.
-  //
-  // Only the FLOOR moves. The pass TARGET stays terminal, which is what makes this safe: a
-  // sub-terminal target drops a node without handing it to its parent (tree_lod_generator's first
-  // skip returns before the parent collects the child), so the parent would regenerate with LESS
-  // coverage than it had. A floor, by contrast, only decides which nodes re-emit -- and ancestors
-  // come along for free, because a node holding a new point has node_max >= floor and every
-  // ancestor's cell contains that node, so no ancestor can satisfy node_max < floor either.
-  //
-  // Safe only while mutable, which suppresses both consumers of lod_watermark (the finality flip
-  // and emit_band_job). finalize re-advances it to terminal before either comes back.
-  _event_loop.run_in_loop([this, floor]() {
-    if (floor < _tree_registry.lod_watermark)
-      _tree_registry.lod_watermark = floor;
-    if (floor < _pass_watermark)
-      _pass_watermark = floor;
-    if (floor < _pending_pass_watermark)
-      _pending_pass_watermark = floor;
-    _tree_lod_generator.restore_lod_complete_morton(floor);
-  });
+  // Only the first time: an extension that ran into an error is the last one, so everything counted since
+  // the first began is this one's.
+  if (!_extension_begun)
+    _blob_errors_before_extension.store(_file_cache.blob_error_count(), std::memory_order_release);
+  _extension_begun = true;
+  _all_or_nothing.store(all_or_nothing, std::memory_order_release);
+  allow_adding_to_sealed_trees();
 }
 
 void tree_handler_t::request_all_trees()
@@ -398,8 +381,36 @@ void tree_handler_t::about_to_block()
 
 void tree_handler_t::handle_add_points(storage_header_t &&header, attributes_id_t &&attributes_id, std::vector<storage_location_t> &&storage)
 {
+  const bool busy = _passes_started != _passes_over || _serialize_in_flight;
+  if (busy && _has_pending_pass_watermark && header.morton_min < _pending_pass_watermark)
+  {
+    _deferred_points.push_back({header, attributes_id, std::move(storage)});
+    return;
+  }
+  insert_points(header, attributes_id, std::move(storage));
+}
+
+void tree_handler_t::insert_deferred_points()
+{
+  if (_passes_started != _passes_over || _serialize_in_flight)
+    return;
+  auto deferred = std::move(_deferred_points);
+  _deferred_points.clear();
+  for (auto &points : deferred)
+    insert_points(points.header, points.attributes_id, std::move(points.storage));
+}
+
+void tree_handler_t::insert_points(const storage_header_t &header, attributes_id_t attributes_id, std::vector<storage_location_t> &&storage)
+{
+  auto to_send = header.input_id;
+  if (_abandoned.load(std::memory_order_acquire))
+  {
+    _done_with_input.post_event(std::move(to_send));
+    return;
+  }
   auto tree_start = std::chrono::steady_clock::now();
-  if (!_initialized)
+  _tree_registry.reopen_final_trees = _reopen_final_trees.load(std::memory_order_acquire);
+  if (!_initialized || _tree_registry.data.empty())
   {
     _initialized = true;
     seal_configuration();
@@ -409,24 +420,41 @@ void tree_handler_t::handle_add_points(storage_header_t &&header, attributes_id_
   {
     _tree_registry.root = tree_add_points(_tree_registry, _file_cache, _tree_registry.root, header, attributes_id, std::move(storage));
   }
+  if (_tree_registry.tree_load_failed)
+    abandon();
   auto tree_end = std::chrono::steady_clock::now();
   auto tree_us = uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(tree_end - tree_start).count());
   _perf_stats.tree_build_time_us.fetch_add(tree_us, std::memory_order_relaxed);
 
-  auto to_send = header.input_id;
   _done_with_input.post_event(std::move(to_send));
 }
 
-void tree_handler_t::generate_lod(const morton::morton192_t &max)
+void tree_handler_t::generate_lod(const morton::morton192_t &max, bool extension)
 {
   // Hop to the tree loop: the pass target and the generator's batch state are tree-loop state, and
   // the caller (the processor advancing the watermark) may race an in-flight checkpoint chain here.
   auto copy = max;
-  _generate_lod_pipe.post_event(std::move(copy));
+  _generate_lod_pipe.post_event(std::move(copy), std::move(extension));
 }
 
-void tree_handler_t::handle_generate_lod(morton::morton192_t &&max)
+void tree_handler_t::fail_pass(dew_error_t &&error)
 {
+  _passes_over = _passes_generated;
+  if (_on_pass_failed)
+    _on_pass_failed(std::move(error));
+  insert_deferred_points();
+}
+
+void tree_handler_t::handle_generate_lod(morton::morton192_t &&max, bool &&extension)
+{
+  _passes_started++;
+  _pass_is_extension = extension;
+  if (_abandoned.load(std::memory_order_acquire))
+  {
+    _passes_generated = _passes_started;
+    fail_pass({1, "The points could not be added: data could not be read."});
+    return;
+  }
   if (std::getenv("DEW_DEBUG_CHAIN"))
     fmt::print(stderr, "[sched] handle_generate_lod target={}\n", max.data[0]);
   // COLLAPSE first, then LOD -- and they are timed separately. This stamp used to be lod_start, which
@@ -564,7 +592,7 @@ void tree_handler_t::handle_request_trees_batch(std::vector<tree_id_t> &&tree_id
   _tree_id_requested.resize(_tree_registry.data.size());
   for (auto &tree_id : tree_ids)
   {
-    if (_tree_id_requested[tree_id.data])
+    if (_tree_id_requested[tree_id.data] || _tree_registry.get(tree_id))
       continue;
     _tree_id_requested[tree_id.data] = 1;
     auto location = _tree_registry.locations[tree_id.data];
@@ -608,6 +636,17 @@ void tree_handler_t::handle_serialize_trees()
   // This pipe is posted by the LOD generator strictly at pass COMPLETION, so the pending pass
   // target is now safe to use for finality marking. (The cache-pressure checkpoint path goes
   // through handle_checkpoint_request instead and skips this promotion.)
+  _passes_generated = _passes_started;
+  if (_tree_registry.tree_load_failed)
+    abandon();
+  const bool all_or_nothing = _pass_is_extension && _all_or_nothing.load(std::memory_order_acquire);
+  if (all_or_nothing && _file_cache.blob_error_count() != _blob_errors_before_extension.load(std::memory_order_acquire))
+    abandon();
+  if (_abandoned.load(std::memory_order_acquire))
+  {
+    fail_pass({1, "The points could not be added: data could not be read or written."});
+    return;
+  }
   if (_has_pending_pass_watermark && (!_has_pass_watermark || _pass_watermark < _pending_pass_watermark))
   {
     _pass_watermark = _pending_pass_watermark;
@@ -640,7 +679,8 @@ void tree_handler_t::launch_serialize_chain()
   _serialize_in_flight = true;
   [](tree_handler_t *self) -> vio::detached_task_t
   {
-    co_await self->do_serialize_trees();
+    const auto generated = self->_passes_generated;
+    auto error = co_await self->do_serialize_trees();
     self->_serialize_in_flight = false;
     {
       // Count finished chains regardless of outcome so checkpoint_and_wait never hangs on a
@@ -654,6 +694,11 @@ void tree_handler_t::launch_serialize_chain()
       self->_serialize_rerun = false;
       self->launch_serialize_chain();
     }
+    const bool ended_a_pass = generated > self->_passes_over;
+    self->_passes_over = std::max(self->_passes_over, generated);
+    if (ended_a_pass && error.code != 0 && self->_on_pass_failed)
+      self->_on_pass_failed(std::move(error));
+    self->insert_deferred_points();
   }(this);
 }
 
@@ -672,8 +717,12 @@ void tree_handler_t::checkpoint_and_wait()
   _band_emission_cv.wait(lock, [&] { return _serialize_rounds >= target; });
 }
 
-vio::task_t<void> tree_handler_t::do_serialize_trees()
+vio::task_t<dew_error_t> tree_handler_t::do_serialize_trees()
 {
+  const dew_error_t abandoned = {1, "Nothing is committed after points could not be added."};
+  if (_abandoned.load(std::memory_order_acquire))
+    co_return abandoned;
+  const auto passes_generated = _passes_generated;
   const bool chain_debug = std::getenv("DEW_DEBUG_CHAIN") != nullptr;
   if (chain_debug)
     fmt::print(stderr, "[chain] enter\n");
@@ -736,7 +785,7 @@ vio::task_t<void> tree_handler_t::do_serialize_trees()
       {
         fmt::print(stderr, "Error serializing tree\n");
         restore_failed_serialize();
-        co_return;
+        co_return dew_error_t{1, "Failed to serialize a tree"};
       }
       auto discards = tree->storage_map.take_discarded();
       if (!discards.empty())
@@ -758,6 +807,8 @@ vio::task_t<void> tree_handler_t::do_serialize_trees()
 
   // Step 2: Write trees to storage (cross-loop call via callback)
   callback_awaitable_t<write_trees_result_t> write_trees_awaitable(_event_loop);
+  if (chain_debug)
+    fmt::print(stderr, "[chain] awaiting write_trees ({} trees)\n", tree_ids.size());
   {
     auto state = write_trees_awaitable._state;
     _file_cache.write_trees(std::move(tree_ids), std::move(serialized_trees),
@@ -769,8 +820,6 @@ vio::task_t<void> tree_handler_t::do_serialize_trees()
         state->caller_loop.run_in_loop([state] { state->continuation.resume(); });
       });
   }
-  if (chain_debug)
-    fmt::print(stderr, "[chain] awaiting write_trees ({} trees)\n", tree_ids.size());
   auto trees_result = co_await write_trees_awaitable;
   if (chain_debug)
     fmt::print(stderr, "[chain] write_trees done err={}\n", trees_result.error.code);
@@ -779,7 +828,7 @@ vio::task_t<void> tree_handler_t::do_serialize_trees()
     // Trees turn dirty again; the next checkpoint retries them (with their discards restored).
     fmt::print(stderr, "Error writing trees: {}\n", trees_result.error.msg);
     restore_failed_serialize();
-    co_return;
+    co_return std::move(trees_result.error);
   }
 
   // Step 3: Update tree registry with new locations; writes durable -> now clear the dirty flags.
@@ -821,25 +870,30 @@ vio::task_t<void> tree_handler_t::do_serialize_trees()
   auto registry_result = co_await write_registry_awaitable;
   if (chain_debug)
     fmt::print(stderr, "[chain] write_registry done err={}\n", registry_result.error.code);
+  // The index must not point at a registry that is not there. (What this checkpoint supersedes is then
+  // not freed before the dataset is opened again, which is the cheaper mistake.)
+  if (registry_result.error.code != 0)
+  {
+    fmt::print(stderr, "Error writing the tree registry: {}\n", registry_result.error.msg);
+    co_return std::move(registry_result.error);
+  }
+  if (_abandoned.load(std::memory_order_acquire))
+    co_return abandoned;
 
   // Step 5: Write blob locations and update header. The completion callback runs on the STORAGE
   // loop strictly BEFORE the handler posts the index-written event (see
-  // do_write_blob_locations_and_update_header), so publishing the committed watermark here is
+  // do_write_blob_locations_and_update_header), so publishing the committed passes here is
   // guaranteed visible to the processor's index-written handler -- which uses it to tell a
   // pass-concluding commit apart from a mid-pass cache-pressure checkpoint.
   callback_awaitable_t<write_blob_result_t> write_blob_awaitable(_event_loop);
   {
     auto state = write_blob_awaitable._state;
-    auto committed_watermark = _tree_registry.lod_watermark;
     _file_cache.write_blob_locations_and_update_header(registry_result.location, std::move(old_locations),
-      [state, this, committed_watermark](dew_error_t &&err)
+      [state, this, passes_generated](dew_error_t &&err)
       {
         if (err.code == 0)
         {
-          {
-            std::unique_lock<std::mutex> lock(_committed_watermark_mutex);
-            _last_committed_watermark = committed_watermark;
-          }
+          _passes_committed.store(passes_generated, std::memory_order_release);
           std::unique_lock<std::mutex> lock(_band_emission_mutex);
           _commits_seen++;
         }
@@ -855,9 +909,9 @@ vio::task_t<void> tree_handler_t::do_serialize_trees()
   if (blob_result.error.code != 0)
   {
     fmt::print(stderr, "Error committing checkpoint index: {}\n", blob_result.error.msg);
-    co_return;
+    co_return std::move(blob_result.error);
   }
-  // (The committed watermark was already published from the storage-side completion callback,
+  // (The committed pass count was already published from the storage-side completion callback,
   // happens-before the index-written event.)
   // Everything this checkpoint finalized is now derivable from COMMITTED state -- band it, then
   // complete the commit->emission handshake wait_idle relies on.
@@ -867,11 +921,15 @@ vio::task_t<void> tree_handler_t::do_serialize_trees()
     _emissions_done++;
   }
   _band_emission_cv.notify_all();
+  co_return dew_error_t{};
 }
 
 void tree_handler_t::handle_deserialize_tree(tree_id_t &&tree_id, serialized_tree_t &&data)
 {
-  assert(_tree_registry.get(tree_id) == nullptr);
+  // Points that are added read the trees they need themselves (tree_get_or_load), and may have been first.
+  // The one in memory is the one to keep: it can have changed since.
+  if (_tree_registry.get(tree_id) != nullptr)
+    return;
   _tree_registry.data[tree_id.data] = std::make_unique<tree_t>();
   auto tree = _tree_registry.get(tree_id);
   assert(tree);

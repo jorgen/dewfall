@@ -174,6 +174,12 @@ struct tree_registry_t
   // Parallel to `locations`, indexed by tree id (registry v2; defaulted for v1 files).
   std::vector<uint8_t> tree_state;  // tree_state_t values
   std::vector<uint32_t> tree_band;  // upload band id, tree_band_none until banded
+  // Transient, tree loop only. Set once inputs are added to a dataset that was already sealed: points
+  // then make the trees they reach `building` again, and the checkpoint of their pass seals them.
+  bool reopen_final_trees = false;
+  // Transient, tree loop only. A tree an insert or a LOD pass had to go into could not be read, so what
+  // is in memory is short of data and must not be committed.
+  bool tree_load_failed = false;
   // Opaque serialized input_data_source_registry snapshot, persisted inside the registry blob so a
   // resumed conversion can skip re-added done inputs and restore the watermark. Refreshed by the
   // tree handler right before each checkpoint (via the processor-installed provider); handed back
@@ -198,6 +204,12 @@ struct tree_registry_t
 serialized_tree_t tree_serialize(const tree_t &tree);
 
 bool tree_deserialize(const serialized_tree_t &serialized_tree, tree_t &tree, dew_error_t &error);
+
+// Whether a leaf is one subset spanning a whole unit that is its own: a collapsed unit, or a reader chunk
+// that covers exactly this leaf. A collapsed unit is whole unless chunk_tree_refs has it, which it does
+// from when points added later split its leaf. A reader chunk without an entry is from before registry v3
+// and counts as not collapsed.
+bool leaf_is_collapsed_shape(const tree_registry_t &tree_registry, const points_collection_t &collection);
 
 // Recompute tree_t::leaves_collapsed after deserialization (needs the registry's chunk table).
 void tree_compute_leaves_collapsed(tree_t &tree, const tree_registry_t &tree_registry);

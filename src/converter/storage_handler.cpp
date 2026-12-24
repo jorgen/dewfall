@@ -90,6 +90,8 @@ dew_error_t storage_handler_t::read_index(std::unique_ptr<uint8_t[]> &free_blobs
 
   if (load.stats && load.stats_size > 0)
     _compression_stats = compression_stats_t::deserialize(load.stats.get(), load.stats_size);
+    _earlier_input_files = _compression_stats.input_file_count;
+    _earlier_input_bytes = _compression_stats.input_file_size_bytes;
   if (load.perf && load.perf_size > 0)
     _deserialized_perf_stats = perf_stats_t::deserialize(load.perf.get(), load.perf_size);
 
@@ -179,7 +181,7 @@ static bool serialize_points(const storage_header_t &header, const dew_blob_t &p
   return true;
 }
 
-vio::task_t<void> storage_handler_t::do_write(const std::shared_ptr<uint8_t[]> &data, const storage_location_t &location)
+vio::task_t<dew_error_t> storage_handler_t::do_write(const std::shared_ptr<uint8_t[]> &data, const storage_location_t &location)
 {
   assert(location.size > 0);
   assert(data != nullptr);
@@ -190,8 +192,17 @@ vio::task_t<void> storage_handler_t::do_write(const std::shared_ptr<uint8_t[]> &
   auto error = co_await _reader.backend()->write_allocated(location, data);
   if (error.code != 0)
   {
-    _storage_error.post_event(std::move(error));
+    _reader.note_blob_error();
+    auto to_send = error;
+    _storage_error.post_event(std::move(to_send));
   }
+  co_return error;
+}
+
+static void keep_first_error(dew_error_t &error, dew_error_t &&next)
+{
+  if (error.code == 0)
+    error = std::move(next);
 }
 
 vio::task_t<void> storage_handler_t::do_write_events(storage_header_t header, attributes_id_t attributes_id, attribute_buffers_t attribute_buffers,
@@ -333,7 +344,7 @@ vio::task_t<void> storage_handler_t::do_write_events(storage_header_t header, at
       auto &location = locations[wd.buffer_index];
       _reader.backend()->allocate_blob(wd.size, storage_backend_t::blob_kind_t::data, location);
 
-      co_await do_write(wd.data, location);
+      keep_first_error(error, co_await do_write(wd.data, location));
     }
   }
   else
@@ -346,7 +357,7 @@ vio::task_t<void> storage_handler_t::do_write_events(storage_header_t header, at
       auto &location = locations[i];
       _reader.backend()->allocate_blob(info.size, storage_backend_t::blob_kind_t::data, location);
 
-      co_await do_write(info.data_owner, location);
+      keep_first_error(error, co_await do_write(info.data_owner, location));
     }
   }
 
@@ -486,7 +497,7 @@ vio::task_t<void> storage_handler_t::do_write_attributes(std::vector<attribute_w
     for (auto &wd : compressed)
       _reader.backend()->allocate_blob(wd.size, storage_backend_t::blob_kind_t::data, locations[size_t(wd.buffer_index)]);
     for (auto &wd : compressed)
-      co_await do_write(wd.data, locations[size_t(wd.buffer_index)]);
+      keep_first_error(error, co_await do_write(wd.data, locations[size_t(wd.buffer_index)]));
   }
   else
   {
@@ -499,7 +510,7 @@ vio::task_t<void> storage_handler_t::do_write_attributes(std::vector<attribute_w
         std::lock_guard<std::mutex> lock(_mutex);
         _reader.backend()->allocate_blob(w.size, storage_backend_t::blob_kind_t::data, location);
       }
-      co_await do_write(w.data, location);
+      keep_first_error(error, co_await do_write(w.data, location));
     }
   }
 
@@ -598,8 +609,8 @@ vio::task_t<void> storage_handler_t::do_write_blob_locations_and_update_header(s
 {
   auto serialized_attributes_configs = _attributes_configs.serialize();
 
-  _compression_stats.input_file_count = static_cast<uint32_t>(_seen_input_files.size());
-  _compression_stats.input_file_size_bytes = 0;
+  _compression_stats.input_file_count = _earlier_input_files + static_cast<uint32_t>(_seen_input_files.size());
+  _compression_stats.input_file_size_bytes = _earlier_input_bytes;
   for (auto &[id, size] : _input_file_sizes)
     _compression_stats.input_file_size_bytes += size;
   if (_compressor)
@@ -663,6 +674,18 @@ void storage_handler_t::set_compression_level(int level)
   {
     static_cast<compressor_zstd_t *>(_compressor.get())->set_compression_level(level);
   }
+}
+
+bool storage_handler_t::is_local_dataset()
+{
+#ifdef __EMSCRIPTEN__
+  return _reader.backend() && _reader.backend()->is_packed_file();
+#else
+  if (!_reader.backend() || !_reader.backend()->is_packed_file())
+    return false;
+  auto *packed = static_cast<packed_file_backend_t *>(_reader.backend());
+  return !packed->residency() && std::ranges::all_of(packed->dataset_uuid(), [](uint8_t b) { return b == 0; });
+#endif
 }
 
 #ifdef __EMSCRIPTEN__
@@ -786,9 +809,9 @@ bool storage_handler_t::get_cache_tier_stats(cache_tier_stats_t &out) const
 // cosmetic (the compression numbers in `dew info` only) and never affects stored data, so it is not
 // worth making transactional (that would need the freed-source descriptors threaded through the
 // checkpoint payload + a format change).
-void storage_handler_t::note_source_blobs_freed(attributes_id_t attributes_id, std::vector<storage_location_t> locations, uint32_t point_count)
+void storage_handler_t::note_blobs_freed(attributes_id_t attributes_id, std::vector<storage_location_t> locations, uint32_t point_count, bool is_lod)
 {
-  _event_loop.run_in_loop([this, attributes_id, locations = std::move(locations), point_count]() {
+  _event_loop.run_in_loop([this, attributes_id, locations = std::move(locations), point_count, is_lod]() {
     const auto &attrs = _attributes_configs.get(attributes_id);
     const auto formats = _attributes_configs.get_format_components(attributes_id);
     const auto count = std::min(locations.size(), formats.size());
@@ -800,7 +823,7 @@ void storage_handler_t::note_source_blobs_freed(attributes_id_t attributes_id, s
       // Buffer 0 (the points/morton buffer) was written with a storage_header_t prepended, so its
       // recorded uncompressed size includes the header; match that here (see serialize_points).
       const uint32_t header_bytes = i == 0 ? uint32_t(sizeof(storage_header_t)) : 0;
-      _compression_stats.subtract_source(std::string(a.name, a.name_size), formats[i], point_count, header_bytes, locations[i].size);
+      _compression_stats.subtract(std::string(a.name, a.name_size), formats[i], point_count, header_bytes, locations[i].size, is_lod);
     }
   });
 }

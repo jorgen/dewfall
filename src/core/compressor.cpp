@@ -263,7 +263,7 @@ std::shared_ptr<uint8_t[]> compression_stats_t::serialize(uint32_t &out_size) co
   return data;
 }
 
-void compression_stats_t::subtract_source(const std::string &name, const point_format_t &format, uint32_t point_count, uint32_t extra_uncompressed, uint32_t compressed)
+void compression_stats_t::subtract(const std::string &name, const point_format_t &format, uint32_t point_count, uint32_t extra_uncompressed, uint32_t compressed, bool is_lod)
 {
   // Exact (name, format) first, then the same type: the morton attribute is written as one component and
   // keeps the source's three in the attributes config. Name-only last, for a config whose type differs too.
@@ -289,6 +289,12 @@ void compression_stats_t::subtract_source(const std::string &name, const point_f
   match->uncompressed_bytes -= std::min<uint64_t>(match->uncompressed_bytes, uncompressed);
   match->compressed_bytes -= std::min<uint64_t>(match->compressed_bytes, compressed);
   total_buffer_count -= total_buffer_count > 0 ? 1 : 0;
+  if (!is_lod)
+    return;
+  match->lod_buffer_count -= match->lod_buffer_count > 0 ? 1 : 0;
+  match->lod_uncompressed_bytes -= std::min<uint64_t>(match->lod_uncompressed_bytes, uncompressed);
+  match->lod_compressed_bytes -= std::min<uint64_t>(match->lod_compressed_bytes, compressed);
+  lod_buffer_count -= lod_buffer_count > 0 ? 1 : 0;
 }
 
 compression_stats_t compression_stats_t::deserialize(const uint8_t *data, uint32_t size)
