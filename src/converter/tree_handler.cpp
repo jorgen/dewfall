@@ -101,8 +101,9 @@ tree_handler_t::tree_handler_t(vio::thread_pool_t &thread_pool, storage_handler_
   , _file_cache(file_cache)
   , _attributes_configs(attributes_configs)
   , _perf_stats(perf_stats)
-  , _tree_lod_generator(_event_loop, _thread_pool, _tree_registry, _file_cache, _attributes_configs, _perf_stats, _serialize_trees)
-  , _tree_collapse(_event_loop, _thread_pool, _tree_registry, _file_cache, _attributes_configs)
+  , _work_window(_thread_pool)
+  , _tree_lod_generator(_event_loop, _work_window, _tree_registry, _file_cache, _attributes_configs, _perf_stats, _serialize_trees)
+  , _tree_collapse(_event_loop, _work_window, _tree_registry, _file_cache, _attributes_configs)
   , add_points(_event_loop, bind(&tree_handler_t::handle_add_points))
   , _generate_lod_pipe(_event_loop, bind(&tree_handler_t::handle_generate_lod))
   , _serialize_trees(_event_loop, bind(&tree_handler_t::handle_serialize_trees))
@@ -133,6 +134,7 @@ void tree_handler_t::begin_shutdown()
   // still enqueue) but is exactly the pre-barrier behaviour rather than a deadlock.
   if (!core::run_on_loop_and_wait(_event_loop, [this]() { _shutting_down.store(true, std::memory_order_release); }))
     _shutting_down.store(true, std::memory_order_release);
+  _work_window.close();
 }
 
 void tree_handler_t::stop_loop()

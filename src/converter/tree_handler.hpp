@@ -289,6 +289,7 @@ public:
 private:
   std::function<std::vector<uint8_t>()> _input_registry_snapshot_provider;
 
+  work_window_t _work_window; // the two below never run at the same time
   tree_lod_generator_t _tree_lod_generator;
   tree_collapse_runner_t _tree_collapse;
 

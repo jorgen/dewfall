@@ -36,9 +36,9 @@ namespace dew::converter
 {
 using namespace dew::core;
 
-tree_collapse_runner_t::tree_collapse_runner_t(vio::event_loop_t &event_loop, vio::thread_pool_t &thread_pool, tree_registry_t &tree_registry, storage_handler_t &storage, attributes_configs_t &attributes_configs)
+tree_collapse_runner_t::tree_collapse_runner_t(vio::event_loop_t &event_loop, work_window_t &work_window, tree_registry_t &tree_registry, storage_handler_t &storage, attributes_configs_t &attributes_configs)
   : _event_loop(event_loop)
-  , _thread_pool(thread_pool)
+  , _work_window(work_window)
   , _tree_registry(tree_registry)
   , _storage(storage)
   , _attributes_configs(attributes_configs)
@@ -125,7 +125,7 @@ void tree_collapse_runner_t::collapse_for_pass(const morton::morton192_t &target
   for (auto &job : _jobs)
   {
     auto *job_ptr = &job;
-    _thread_pool.enqueue([this, job_ptr] { merge_worker(*job_ptr); });
+    _work_window.run([this, job_ptr] { merge_worker(*job_ptr); });
   }
 }
 
@@ -193,6 +193,7 @@ void tree_collapse_runner_t::merge_worker(collapse_job_t &job)
   auto finish = [this]() {
     _completed.fetch_add(1, std::memory_order_acq_rel);
     _worker_done.post_event();
+    _work_window.done();
   };
 
   // 1. Read every source unit's points blob (decompressed, RAM-LRU cached) and up-cast each

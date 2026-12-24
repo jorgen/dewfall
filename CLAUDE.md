@@ -151,6 +151,7 @@ Input Files → Reader (byte-targeted chunks, default 64 MiB / ≤8M pts)
 | `tree_collapse.hpp/cpp` | Leaf collapse at finality: when a subtree drops below the done-morton watermark, each leaf's chunk subsets are k-way-merged into the leaf's own storage unit (collapsed ids, high `sub` bit 30) and the ingest chunks are freed via the checkpoint machinery once no tree references them (`tree_registry_t::chunk_tree_refs`). Runs at the start of each LOD pass; finality is gated on `tree_t::leaves_collapsed`. |
 | `tree_lod_generator.hpp/cpp` | Bottom-up LOD generation. `lod_worker_t` reads child nodes, samples/aggregates, writes lower-resolution buffers. Batched for parallel execution. |
 | `storage_handler.hpp/cpp` | File I/O with compression. `blob_manager_t` tracks free space (100MB pages). `lru_cache_t` for read caching. Async read with condition variable. |
+| `work_window.hpp` | Bounds the collapse and LOD jobs in flight, counted until their output is written. Without it a pass keeps all of its output in memory. |
 | `memory_budget.hpp` | Renderer total-CPU-memory budget: `derive_budgets` (one knob → read cache / decoded backlog cap / resident budget / io clamp), heap-pressure brake levels, pre-load byte estimators. |
 | `compression_preprocess.hpp/cpp` | Pre-compression transforms: delta encoding (morton/element/component/xor), constant band detection, offset subtraction (f64), decorrelation (u16x3 RGB → G,R-G,B-G), sort with permutation. |
 | `compressor_zstd.hpp/cpp` | Zstandard compression backend (configurable level, default 9). |

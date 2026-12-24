@@ -10,6 +10,7 @@ add_executable(private_interface_unit_tests
         private/morton_tests.cpp
         private/tree_tests.cpp
         private/vector_updater_tests.cpp
+        private/work_window_tests.cpp
         private/fixed_size_vector_tests.cpp
         private/converter_tests.cpp
         private/deque_map_test.cpp

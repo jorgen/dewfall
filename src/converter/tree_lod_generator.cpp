@@ -999,7 +999,7 @@ static void adjust_tree_after_lod(tree_registry_t &tree_cache, lod_tree_worker_d
 // enqueued, and read on the storage loop by add_worker_done -- so it is stable for the whole time
 // any worker could observe it.
 static bool advance_tree(const std::vector<float> &random_offsets, tree_lod_generator_t &lod_generator, lod_worker_batch_t &batch, uint32_t tree_index, tree_registry_t &tree_cache,
-                         storage_handler_t &cache_file, attributes_configs_t &attributes_configs, vio::thread_pool_t &pool)
+                         storage_handler_t &cache_file, attributes_configs_t &attributes_configs, work_window_t &work_window)
 {
   auto &tree = batch.worker_data[tree_index];
   int &level = batch.tree_level[tree_index];
@@ -1038,7 +1038,7 @@ static bool advance_tree(const std::vector<float> &random_offsets, tree_lod_gene
     assert(!node.child_data.empty());
     get_storage_info(tree_cache, node);
     auto &lod_worker = workers.emplace_back(lod_generator, batch, tree_index, cache_file, attributes_configs, node, random_offsets);
-    lod_worker.enqueue_lod(pool);
+    lod_worker.enqueue_lod(work_window);
   }
   return false;
 }
@@ -1056,10 +1056,10 @@ static void start_batch(lod_worker_batch_t &batch)
   batch.started = true;
 }
 
-tree_lod_generator_t::tree_lod_generator_t(vio::event_loop_t &loop, vio::thread_pool_t &thread_pool, tree_registry_t &tree_cache, storage_handler_t &file_cache, attributes_configs_t &attributes_configs,
+tree_lod_generator_t::tree_lod_generator_t(vio::event_loop_t &loop, work_window_t &work_window, tree_registry_t &tree_cache, storage_handler_t &file_cache, attributes_configs_t &attributes_configs,
                                            perf_stats_t &perf_stats, vio::event_pipe_t<void> &lod_done)
   : _loop(loop)
-  , _thread_pool(thread_pool)
+  , _work_window(work_window)
   , _tree_cache(tree_cache)
   , _file_cache(file_cache)
   , _attributes_configs(attributes_configs)
@@ -1133,7 +1133,7 @@ void tree_lod_generator_t::iterate_workers()
 
     for (uint32_t tree_index = 0; tree_index < uint32_t(batch.worker_data.size()); tree_index++)
     {
-      if (advance_tree(_random_offsets, *this, batch, tree_index, _tree_cache, _file_cache, _attributes_configs, _thread_pool))
+      if (advance_tree(_random_offsets, *this, batch, tree_index, _tree_cache, _file_cache, _attributes_configs, _work_window))
         batch.trees_active--;
     }
     if (batch.trees_active > 0)

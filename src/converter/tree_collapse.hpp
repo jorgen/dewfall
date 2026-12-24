@@ -32,10 +32,10 @@
 
 #include "tree.hpp"
 #include "tree_lod_generator.hpp" // child_storage_map_t + shared quantize/slice helpers
+#include "work_window.hpp"
 
 #include <vio/event_loop.h>
 #include <vio/event_pipe.h>
-#include <vio/thread_pool.h>
 
 #include <atomic>
 #include <functional>
@@ -71,7 +71,7 @@ struct collapse_job_t
 class tree_collapse_runner_t
 {
 public:
-  tree_collapse_runner_t(vio::event_loop_t &event_loop, vio::thread_pool_t &thread_pool, tree_registry_t &tree_registry, storage_handler_t &storage, attributes_configs_t &attributes_configs);
+  tree_collapse_runner_t(vio::event_loop_t &event_loop, work_window_t &work_window, tree_registry_t &tree_registry, storage_handler_t &storage, attributes_configs_t &attributes_configs);
 
   // Tree loop only; one pass at a time. Enumerates every loaded building tree that the pass
   // target proves final-able, merges its uncollapsed leaves on the thread pool, applies the
@@ -86,7 +86,7 @@ private:
   void apply_results();
 
   vio::event_loop_t &_event_loop;
-  vio::thread_pool_t &_thread_pool;
+  work_window_t &_work_window;
   tree_registry_t &_tree_registry;
   storage_handler_t &_storage;
   attributes_configs_t &_attributes_configs;

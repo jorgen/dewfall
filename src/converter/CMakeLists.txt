@@ -30,6 +30,7 @@ set(private_headers
         input_dataset.hpp
         native_node_data_loader.hpp
         ply_file_convert_callbacks.hpp
+        work_window.hpp
 )
 
 set(sources

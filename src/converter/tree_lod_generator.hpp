@@ -19,11 +19,11 @@
 
 #include <vio/event_loop.h>
 #include <vio/event_pipe.h>
-#include <vio/thread_pool.h>
 
 #include "attributes_configs.hpp"
 #include "perf_stats.hpp"
 #include "tree.hpp"
+#include "work_window.hpp"
 
 #include <ankerl/unordered_dense.h>
 #include <memory>
@@ -87,9 +87,9 @@ public:
   lod_worker_t(tree_lod_generator_t &lod_generator, lod_worker_batch_t &batch, uint32_t tree_index, storage_handler_t &cache, attributes_configs_t &attributes_configs, lod_node_worker_data_t &data,
                const std::vector<float> &random_offsets);
   void work();
-  void enqueue_lod(vio::thread_pool_t &pool)
+  void enqueue_lod(work_window_t &work_window)
   {
-    pool.enqueue([this] { this->work(); });
+    work_window.run([this] { this->work(); });
   }
 private:
   tree_lod_generator_t &lod_generator;
@@ -129,7 +129,7 @@ struct lod_worker_batch_t
 class tree_lod_generator_t
 {
 public:
-  tree_lod_generator_t(vio::event_loop_t &loop, vio::thread_pool_t &thread_pool, tree_registry_t &tree_cache, storage_handler_t &file_cache, attributes_configs_t &attributes_configs, perf_stats_t &perf_stats, vio::event_pipe_t<void> &lod_done);
+  tree_lod_generator_t(vio::event_loop_t &loop, work_window_t &work_window, tree_registry_t &tree_cache, storage_handler_t &file_cache, attributes_configs_t &attributes_configs, perf_stats_t &perf_stats, vio::event_pipe_t<void> &lod_done);
   void generate_lods(tree_id_t &tree_id, const morton::morton192_t &max);
 
   // Resume: seed the already-LOD'd floor from the persisted registry watermark, so the first pass
@@ -157,11 +157,12 @@ public:
     {
       _iterate_workers.post_event();
     }
+    _work_window.done();
   }
 
 private:
   vio::event_loop_t &_loop;
-  vio::thread_pool_t &_thread_pool;
+  work_window_t &_work_window;
 public:
   const tree_config_t &generation_tree_config() const
   {

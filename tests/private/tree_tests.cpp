@@ -414,7 +414,8 @@ TEST_CASE("lod generation updates subset count and offset")
     lod_cv.notify_all();
   }));
 
-  dew::converter::tree_lod_generator_t lod_gen(test_util.event_loop, test_util.worker_thread_pool, test_util.tree_registry, test_util.cache_file_handler, test_util.attributes_config,
+  dew::converter::work_window_t work_window(test_util.worker_thread_pool);
+  dew::converter::tree_lod_generator_t lod_gen(test_util.event_loop, work_window, test_util.tree_registry, test_util.cache_file_handler, test_util.attributes_config,
                                                    test_util.perf_stats, lod_done);
 
   dew::core::morton::morton192_t max_morton;
@@ -470,7 +471,8 @@ TEST_CASE("lod generation on magnitude 0 tree does not trigger negative shift")
     lod_cv.notify_all();
   }));
 
-  dew::converter::tree_lod_generator_t lod_gen(test_util.event_loop, test_util.worker_thread_pool, test_util.tree_registry, test_util.cache_file_handler, test_util.attributes_config,
+  dew::converter::work_window_t work_window(test_util.worker_thread_pool);
+  dew::converter::tree_lod_generator_t lod_gen(test_util.event_loop, work_window, test_util.tree_registry, test_util.cache_file_handler, test_util.attributes_config,
                                                    test_util.perf_stats, lod_done);
 
   dew::core::morton::morton192_t max_morton;
@@ -706,7 +708,8 @@ TEST_CASE("LOD with restricted morton boundary skips nodes outside range" * doct
     lod_cv.notify_all();
   }));
 
-  dew::converter::tree_lod_generator_t lod_gen(test_util.event_loop, test_util.worker_thread_pool, test_util.tree_registry, test_util.cache_file_handler, test_util.attributes_config,
+  dew::converter::work_window_t work_window(test_util.worker_thread_pool);
+  dew::converter::tree_lod_generator_t lod_gen(test_util.event_loop, work_window, test_util.tree_registry, test_util.cache_file_handler, test_util.attributes_config,
                                                    test_util.perf_stats, lod_done);
 
   // Use midpoint as boundary
@@ -755,7 +758,8 @@ TEST_CASE("Two-pass incremental LOD matches single-pass" * doctest::test_suite("
       lod_cv.notify_all();
     }));
 
-    dew::converter::tree_lod_generator_t lod_gen(test_util.event_loop, test_util.worker_thread_pool, test_util.tree_registry, test_util.cache_file_handler, test_util.attributes_config,
+    dew::converter::work_window_t work_window(test_util.worker_thread_pool);
+    dew::converter::tree_lod_generator_t lod_gen(test_util.event_loop, work_window, test_util.tree_registry, test_util.cache_file_handler, test_util.attributes_config,
                                                      test_util.perf_stats, lod_done);
 
     dew::core::morton::morton192_t max_morton;
@@ -793,7 +797,8 @@ TEST_CASE("Two-pass incremental LOD matches single-pass" * doctest::test_suite("
       lod_cv.notify_all();
     }));
 
-    dew::converter::tree_lod_generator_t lod_gen(test_util.event_loop, test_util.worker_thread_pool, test_util.tree_registry, test_util.cache_file_handler, test_util.attributes_config,
+    dew::converter::work_window_t work_window(test_util.worker_thread_pool);
+    dew::converter::tree_lod_generator_t lod_gen(test_util.event_loop, work_window, test_util.tree_registry, test_util.cache_file_handler, test_util.attributes_config,
                                                      test_util.perf_stats, lod_done);
 
     dew::core::morton::morton192_t mid_morton = {};
