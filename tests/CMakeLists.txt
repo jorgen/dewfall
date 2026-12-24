@@ -40,6 +40,7 @@ add_executable(private_interface_unit_tests
         private/converter_teardown_tests.cpp
         private/attribute_amend_tests.cpp
         private/extend_tests.cpp
+        private/merge_tests.cpp
         private/ply_tests.cpp
         $<TARGET_OBJECTS:dew_access_objects>
 )

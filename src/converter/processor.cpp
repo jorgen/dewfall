@@ -21,6 +21,7 @@
 #include "converter.hpp"
 #include "loop_quiesce.hpp"
 #include "frustum_tree_walker.hpp"
+#include "url.hpp"
 
 #include "morton_tree_coordinate_transform.hpp"
 
@@ -300,7 +301,27 @@ void processor_t::add_files(std::vector<std::pair<std::unique_ptr<char[]>, uint3
     _new_file_events_sent++;
   }
   _perf_stats.conversion_start = perf_stats_t::clock_t::now();
-  _files_added.post_event(std::move(input_files));
+  std::vector<new_input_t> inputs(input_files.size());
+  for (size_t i = 0; i < inputs.size(); i++)
+  {
+    inputs[i].name = std::move(input_files[i].first);
+    inputs[i].name_length = input_files[i].second;
+    open_dataset(inputs[i]);
+  }
+  _files_added.post_event(std::move(inputs));
+}
+
+// On the thread that adds it: the trees of a large dataset are more than the event loop should wait for.
+void processor_t::open_dataset(new_input_t &input)
+{
+  // Other callbacks have their own idea of what a name is.
+  const std::string name(input.name.get(), input.name_length);
+  if (_convert_callbacks.pre_init != dew_builtin_callbacks().pre_init || !is_dataset_file(name))
+    return;
+  if (is_same_file(name, parse_url(_url).path))
+    input.error = {1, fmt::format("{}: is the dataset that is being written, and cannot be an input of it", name)};
+  else
+    input.dataset = open_input_dataset(name, input.error);
 }
 
 void processor_t::walk_tree(frustum_tree_walker_t &walker)
@@ -514,7 +535,55 @@ const dew_attributes_t &processor_t::get_attributes(attributes_id_t id)
   return _attributes_configs.get(id);
 }
 
-void processor_t::handle_new_files(std::vector<std::pair<std::unique_ptr<char[]>, uint32_t>> &&new_files)
+bool processor_t::register_dataset(const std::shared_ptr<input_dataset_t> &dataset, std::vector<registered_input_t> &file_refs, std::vector<input_data_id_t> &source_ids)
+{
+  const auto known = _input_data_source_registry.known_dataset(*dataset);
+  const auto source_count = uint32_t(dataset->sources.size());
+  // The parts of one that is here and was not finished are taken up again, each as any other input is.
+  if (!known.same)
+  {
+    if (known.copy)
+      return false;
+    if (known.by_name)
+    {
+      if (known.sources < source_count)
+        warn(fmt::format("{} has changed since it was added: {} of its {} inputs are not in the dataset, and are not added now. Add those inputs themselves, or give the file another name", dataset->filename,
+                         source_count - known.sources, source_count));
+      return false;
+    }
+    if (source_count > 0 && known.sources == source_count)
+    {
+      warn(fmt::format("{} is made from inputs that are all in the dataset already, by name", dataset->filename));
+      return false;
+    }
+    if (known.sources > 0)
+      warn(fmt::format("{} of the {} inputs that {} is made from are in the dataset already, by name: their points will be there twice", known.sources, source_count, dataset->filename));
+  }
+  const size_t first = file_refs.size();
+  for (size_t i = 0; i < dataset->parts.size(); i++)
+  {
+    const auto name = dataset->part_name(i);
+    std::unique_ptr<char[]> copy(new char[name.size() + 1]);
+    memcpy(copy.get(), name.c_str(), name.size() + 1);
+    bool already_done = false;
+    const auto ref = _input_data_source_registry.register_file(std::move(copy), uint32_t(name.size()), &already_done);
+    if (already_done)
+      continue;
+    file_refs.push_back({ref.input_id, ref.name, {}});
+    _storage_handler.register_input_part(ref.input_id.data, file_refs[first].id.data);
+  }
+  for (auto &source : dataset->sources)
+  {
+    if (const auto id = _input_data_source_registry.register_source(source))
+      source_ids.push_back(*id);
+  }
+  if (file_refs.size() == first)
+    return false;
+  _input_datasets.push_back(dataset);
+  return true;
+}
+
+void processor_t::handle_new_files(std::vector<new_input_t> &&new_files)
 {
   // Teardown: the coroutine launched at the bottom of this function schedules pre-init work onto the
   // shared pool, which by now may already be joined. Bail before registering anything.
@@ -526,8 +595,10 @@ void processor_t::handle_new_files(std::vector<std::pair<std::unique_ptr<char[]>
   }
   // Peek, do not seal: the first batch's pre-init results may still adopt the source scale.
   auto tree_config_val = _tree_handler.tree_config_peek();
-  std::vector<std::pair<input_data_id_t, input_name_ref_t>> file_refs;
+  std::vector<registered_input_t> file_refs;
   file_refs.reserve(new_files.size());
+  std::vector<input_data_id_t> source_ids;
+  size_t already_here = 0;
   // Before the names are looked up: the ones that failed are still in the registry, as if they were in the dataset.
   if (_extension_failed && !new_files.empty())
   {
@@ -536,14 +607,20 @@ void processor_t::handle_new_files(std::vector<std::pair<std::unique_ptr<char[]>
   }
   for (auto &new_file : new_files)
   {
+    if (new_file.dataset)
+    {
+      already_here += !register_dataset(new_file.dataset, file_refs, source_ids);
+      continue;
+    }
     bool already_done = false;
-    auto input_ref = _input_data_source_registry.register_file(std::move(new_file.first), new_file.second, &already_done);
+    auto input_ref = _input_data_source_registry.register_file(std::move(new_file.name), new_file.name_length, &already_done);
     if (already_done)
-      continue; // resume: this input fully landed in a committed checkpoint of an earlier session
-    file_refs.emplace_back(input_ref.input_id, input_ref.name);
+      already_here++; // resume: this input fully landed in a committed checkpoint of an earlier session
+    else
+      file_refs.push_back({input_ref.input_id, input_ref.name, std::move(new_file.error)});
   }
-  if (file_refs.size() < new_files.size())
-    warn(fmt::format("{} of {} inputs are in the dataset already, by name, and are not read again", new_files.size() - file_refs.size(), new_files.size()));
+  if (already_here)
+    warn(fmt::format("{} of {} inputs are in the dataset already, by name, and are not read again", already_here, new_files.size()));
   // The last pass, done or still running, is over everything: what comes now is added to a dataset that is
   // done. Decided before the files are looked at, and it holds, as the files keep another such pass away.
   const bool extending = !file_refs.empty() && is_terminal(_current_lod_target_morton);
@@ -552,9 +629,9 @@ void processor_t::handle_new_files(std::vector<std::pair<std::unique_ptr<char[]>
     refusal = refuse_extension();
   if (!refusal.empty())
   {
-    std::vector<input_data_id_t> ids;
+    auto ids = std::move(source_ids);
     for (auto &ref : file_refs)
-      ids.push_back(ref.first);
+      ids.push_back(ref.id);
     _input_data_source_registry.forget(ids);
     file_refs.clear();
     handle_storage_error({1, fmt::format("Cannot add to this dataset: {}.", refusal)});
@@ -567,10 +644,10 @@ void processor_t::handle_new_files(std::vector<std::pair<std::unique_ptr<char[]>
     return;
 
   // Launch pre-init processing as a detached coroutine using schedule_work
-  [](processor_t *self, std::vector<std::pair<input_data_id_t, input_name_ref_t>> refs, tree_config_t tc, bool is_extending) -> vio::detached_task_t
+  [](processor_t *self, std::vector<registered_input_t> refs, std::vector<input_data_id_t> sources, tree_config_t tc, bool is_extending) -> vio::detached_task_t
   {
-    co_await self->do_handle_new_files(std::move(refs), std::move(tc), is_extending);
-  }(this, std::move(file_refs), std::move(tree_config_val), extending);
+    co_await self->do_handle_new_files(std::move(refs), std::move(sources), std::move(tc), is_extending);
+  }(this, std::move(file_refs), std::move(source_ids), std::move(tree_config_val), extending);
 }
 
 struct pre_init_work_result_t
@@ -583,14 +660,19 @@ struct pre_init_work_result_t
 
 // The whole batch is refused rather than a part of it: a dataset with most of the files in it cannot be told
 // from one with all of them.
-bool processor_t::check_files_against_dataset(const std::vector<std::expected<pre_init_work_result_t, vio::error_t>> &results, const std::vector<std::pair<input_data_id_t, input_name_ref_t>> &file_refs, bool extending)
+bool processor_t::check_files_against_dataset(const std::vector<std::expected<pre_init_work_result_t, vio::error_t>> &results, const std::vector<registered_input_t> &file_refs,
+                                              const std::vector<input_data_id_t> &source_ids, bool extending)
 {
   if (!_tree_handler.configuration_initialized())
     return true;
   const auto config = _tree_handler.tree_config_peek();
   const auto name_of = [&file_refs](input_data_id_t id) {
-    const auto it = std::ranges::find_if(file_refs, [id](const auto &ref) { return ref.first == id; });
-    return it == file_refs.end() ? std::string() : std::string(it->second.name, it->second.name_length);
+    const auto it = std::ranges::find_if(file_refs, [id](const auto &ref) { return ref.id == id; });
+    if (it == file_refs.end())
+      return std::string();
+    const std::string_view name(it->name.name, it->name.name_length);
+    dataset_part_name_t part;
+    return std::string(parse_dataset_part_name(name, part) ? part.filename : name);
   };
   std::vector<dew_error_t> errors;
   uint32_t finer_files = 0;
@@ -635,9 +717,9 @@ bool processor_t::check_files_against_dataset(const std::vector<std::expected<pr
   }
   if (extending && all_or_nothing() && !errors.empty())
   {
-    std::vector<input_data_id_t> ids;
+    auto ids = source_ids;
     for (auto &ref : file_refs)
-      ids.push_back(ref.first);
+      ids.push_back(ref.id);
     _input_data_source_registry.forget(ids);
     errors.push_back({1, "Nothing was added: the dataset is what it was before."});
     _has_errors = true;
@@ -665,18 +747,24 @@ bool processor_t::check_files_against_dataset(const std::vector<std::expected<pr
   return true;
 }
 
-vio::task_t<void> processor_t::do_handle_new_files(std::vector<std::pair<input_data_id_t, input_name_ref_t>> file_refs, tree_config_t tree_config_val, bool extending)
+vio::task_t<void> processor_t::do_handle_new_files(std::vector<registered_input_t> file_refs, std::vector<input_data_id_t> source_ids, tree_config_t tree_config_val, bool extending)
 {
   std::vector<std::function<std::expected<pre_init_work_result_t, vio::error_t>()>> work_items;
   work_items.reserve(file_refs.size());
 
-  for (auto &[input_id, file_name] : file_refs)
+  for (auto &[input_id, file_name, known_error] : file_refs)
   {
     auto *callbacks = &_convert_callbacks;
-    work_items.push_back([input_id, file_name, callbacks]() -> std::expected<pre_init_work_result_t, vio::error_t>
+    work_items.push_back([input_id, file_name, known_error, callbacks]() -> std::expected<pre_init_work_result_t, vio::error_t>
     {
       pre_init_work_result_t result;
       result.input_id = input_id;
+      if (known_error.code != 0)
+      {
+        result.has_error = true;
+        result.file_error = {input_id, known_error};
+        return result;
+      }
 
       dew_error_t *local_error = nullptr;
       auto pre_init_info = callbacks->pre_init(file_name.name, file_name.name_length, &local_error);
@@ -735,7 +823,7 @@ vio::task_t<void> processor_t::do_handle_new_files(std::vector<std::pair<input_d
     if (r.pre_init_result.found_min && !_tree_handler.configuration_initialized())
       _tree_handler.lower_tree_initialization_offset(r.pre_init_result.min);
   }
-  if (!check_files_against_dataset(results, file_refs, extending))
+  if (!check_files_against_dataset(results, file_refs, source_ids, extending))
     co_return;
 
   std::vector<input_data_id_t> settled;
@@ -785,10 +873,10 @@ vio::task_t<void> processor_t::do_handle_new_files(std::vector<std::pair<input_d
   {
     bool found = false;
     for (const auto &id : settled)
-      found = found || id == file_ref.first;
+      found = found || id == file_ref.id;
     if (!found)
     {
-      _input_data_source_registry.handle_file_failed(file_ref.first);
+      _input_data_source_registry.handle_file_failed(file_ref.id);
       retired_any = true;
     }
   }

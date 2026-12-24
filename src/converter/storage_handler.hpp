@@ -130,6 +130,8 @@ public:
   [[nodiscard]] blob_reader_t &reader() { return _reader; }
 
   void register_input_file_size(uint32_t file_id, uint64_t size_bytes);
+  // An input that is a part of a file, which is counted as one: under the id of its first part.
+  void register_input_part(uint32_t part_id, uint32_t first_part_id);
   void set_compressor(compression_method_t method);
   void set_compression_level(int level);
   void set_read_cache_size(uint64_t max_bytes) { _reader.set_read_cache_size(max_bytes); }
@@ -218,6 +220,7 @@ private:
   perf_stats_t::deserialized_perf_stats_t _deserialized_perf_stats{};
   // Of the inputs of this session. What the ones before it had is only known in sum.
   std::set<uint32_t> _seen_input_files;
+  ankerl::unordered_dense::map<uint32_t, uint32_t> _input_parts; // their file's first
   uint32_t _earlier_input_files = 0;
   uint64_t _earlier_input_bytes = 0;
   ankerl::unordered_dense::map<uint32_t, uint64_t> _input_file_sizes;

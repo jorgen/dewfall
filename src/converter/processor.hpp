@@ -37,6 +37,7 @@
 #include "dataset_types.hpp"
 #include "frustum_tree_walker.hpp"
 #include "input_data_source_registry.hpp"
+#include "input_dataset.hpp"
 #include "perf_stats.hpp"
 #include "pre_init_file_retriever.hpp"
 #include "reader.hpp"
@@ -71,6 +72,23 @@ struct destination_config_t
 
 class frustum_tree_walker_t;
 struct pre_init_work_result_t;
+
+struct new_input_t
+{
+  std::unique_ptr<char[]> name;
+  uint32_t name_length = 0;
+  // For a .dew file, which goes in as its parts, or why it does not.
+  std::shared_ptr<input_dataset_t> dataset;
+  dew_error_t error;
+};
+
+struct registered_input_t
+{
+  input_data_id_t id;
+  input_name_ref_t name;
+  dew_error_t error; // known before it is looked at
+};
+
 class processor_t : public vio::about_to_block_t
 {
 public:
@@ -191,6 +209,8 @@ private:
   bool _extension_failed = false;
   // Set at open: why the dataset cannot be added to, or empty.
   std::string _not_extendable;
+  // Kept so that they are opened once, and not by each of their parts.
+  std::vector<std::shared_ptr<input_dataset_t>> _input_datasets;
   bool _opened_without_inputs = false;
 
   bool _idle;
@@ -225,7 +245,7 @@ public:
 
 private:
 
-  vio::event_pipe_t<std::vector<std::pair<std::unique_ptr<char[]>, uint32_t>>> _files_added;
+  vio::event_pipe_t<std::vector<new_input_t>> _files_added;
 
 
   vio::event_pipe_t<std::tuple<input_data_id_t, attributes_id_t, dew_converter_header_t>> _input_init;
@@ -250,10 +270,14 @@ private:
   std::unique_ptr<attribute_index_map_t> _attribute_index_map;
   std::vector<std::string> _cached_attribute_names;
 
-  void handle_new_files(std::vector<std::pair<std::unique_ptr<char[]>, uint32_t>> &&new_files);
-  vio::task_t<void> do_handle_new_files(std::vector<std::pair<input_data_id_t, input_name_ref_t>> file_refs, tree_config_t tree_config, bool extending);
+  void open_dataset(new_input_t &input);
+  void handle_new_files(std::vector<new_input_t> &&new_files);
+  // Adds the parts of a dataset that are not here to file_refs, and what else was registered for it to
+  // source_ids. False if there are none.
+  bool register_dataset(const std::shared_ptr<input_dataset_t> &dataset, std::vector<registered_input_t> &file_refs, std::vector<input_data_id_t> &source_ids);
+  vio::task_t<void> do_handle_new_files(std::vector<registered_input_t> file_refs, std::vector<input_data_id_t> source_ids, tree_config_t tree_config, bool extending);
   // False if the files were refused, in which case they are forgotten too.
-  bool check_files_against_dataset(const std::vector<std::expected<pre_init_work_result_t, vio::error_t>> &results, const std::vector<std::pair<input_data_id_t, input_name_ref_t>> &file_refs, bool extending);
+  bool check_files_against_dataset(const std::vector<std::expected<pre_init_work_result_t, vio::error_t>> &results, const std::vector<registered_input_t> &file_refs, const std::vector<input_data_id_t> &source_ids, bool extending);
   void handle_input_init_done(std::tuple<input_data_id_t, attributes_id_t, dew_converter_header_t> &&event);
   void handle_sub_added(input_data_id_t &&event);
   void handle_sorted_points(sorted_chunk_t &&event);

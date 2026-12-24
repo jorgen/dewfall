@@ -17,12 +17,15 @@
 ************************************************************************/
 #include "input_data_source_registry.hpp"
 
+#include "input_dataset.hpp"
 #include "memory_writer.hpp"
 #include "morton_tree_coordinate_transform.hpp"
 
 #include <algorithm>
 #include <cstring>
 #include <mutex>
+#include <set>
+#include <string_view>
 
 namespace dew::converter
 {
@@ -113,6 +116,54 @@ input_data_reference_t input_data_source_registry_t::register_file(std::unique_p
   return {input_id, {item.name.get(), item.name_length}};
 }
 
+std::optional<input_data_id_t> input_data_source_registry_t::register_source(const std::string &name)
+{
+  std::unique_ptr<char[]> copy(new char[name.size() + 1]);
+  memcpy(copy.get(), name.c_str(), name.size() + 1);
+  bool known = false;
+  const auto ref = register_file(std::move(copy), uint32_t(name.size()), &known);
+  if (known)
+    return {};
+  // As a file that was read and is in the tree, with one part because one without any is one that failed.
+  std::unique_lock<std::mutex> lock(_mutex);
+  auto &item = get_item(ref.input_id, _registry);
+  if (item.pre_init_settled)
+    return {}; // left by an interrupted conversion, and about to be read
+  item.is_source = true;
+  item.pre_init_settled = true;
+  item.read_started = true;
+  item.read_finished = true;
+  item.sub_count = 1;
+  item.inserted_into_tree = 1;
+  _input_data_with_sub_parts++;
+  _input_data_inserted_to_tree++;
+  _input_data_id_done_count++;
+  return ref.input_id;
+}
+
+input_data_source_registry_t::known_dataset_t input_data_source_registry_t::known_dataset(const input_dataset_t &dataset) const
+{
+  std::unique_lock<std::mutex> lock(_mutex);
+  known_dataset_t out;
+  std::set<std::string_view> names;
+  for (auto &[id, item] : _registry)
+  {
+    if (item.read_finished && item.sub_count == 0)
+      continue; // it could not be read
+    std::string_view name(item.name.get(), item.name_length);
+    if (dataset_part_name_t part; parse_dataset_part_name(name, part))
+    {
+      name = part.filename;
+      if (part.fingerprint == dataset.fingerprint)
+        (name == dataset.filename ? out.same : out.copy) = true;
+    }
+    names.insert(name);
+  }
+  out.by_name = names.contains(dataset.filename);
+  out.sources = uint32_t(std::ranges::count_if(dataset.sources, [&names](const std::string &source) { return names.contains(source); }));
+  return out;
+}
+
 void input_data_source_registry_t::register_pre_init_result(const tree_config_t &tree_config, input_data_id_t id, bool found_min, double (&min)[3], uint64_t approximate_point_count, uint8_t approximate_point_size_bytes, uint64_t input_file_size_bytes)
 {
   std::unique_lock<std::mutex> lock(_mutex);
@@ -201,8 +252,19 @@ void input_data_source_registry_t::forget(const std::vector<input_data_id_t> &id
   for (auto id : ids)
   {
     const auto it = _registry.find(id.data);
-    if (it != _registry.end() && !it->second.read_started && !it->second.read_finished)
+    if (it == _registry.end())
+      continue;
+    if (it->second.is_source)
+    {
+      _input_data_with_sub_parts--;
+      _input_data_inserted_to_tree--;
+      _input_data_id_done_count--;
       _registry.erase(it);
+    }
+    else if (!it->second.read_started && !it->second.read_finished)
+    {
+      _registry.erase(it);
+    }
   }
   _unsorted_input_sources_dirty = true;
 }
@@ -525,6 +587,34 @@ dew_error_t input_data_source_registry_t::deserialize(const uint8_t *data, uint3
 
   ensure_next_input_id_above(max_id);
   return {};
+}
+
+bool input_data_source_registry_t::read_names(const uint8_t *data, uint32_t size, std::vector<std::string> &out)
+{
+  const uint8_t *ptr = data;
+  const uint8_t *end_ptr = data + size;
+  uint32_t magic = 0;
+  uint32_t file_count = 0;
+  if (!read_memory(ptr, end_ptr, magic) || magic != k_input_registry_magic || !read_memory(ptr, end_ptr, file_count))
+    return false;
+  for (uint32_t i = 0; i < file_count; i++)
+  {
+    uint32_t id = 0;
+    uint32_t name_length = 0;
+    if (!read_memory(ptr, end_ptr, id) || !read_memory(ptr, end_ptr, name_length) || name_length > size_t(end_ptr - ptr))
+      return false;
+    std::string name(reinterpret_cast<const char *>(ptr), name_length);
+    ptr += name_length;
+    morton::morton192_t order_and_bounds[3];
+    uint32_t sub_count = 0;
+    uint32_t inserted = 0;
+    uint8_t started_and_finished[2];
+    if (!read_memory(ptr, end_ptr, order_and_bounds) || !read_memory(ptr, end_ptr, sub_count) || !read_memory(ptr, end_ptr, inserted) || !read_memory(ptr, end_ptr, started_and_finished))
+      return false;
+    if (sub_count > 0)
+      out.push_back(std::move(name));
+  }
+  return true;
 }
 
 } // namespace dew::converter

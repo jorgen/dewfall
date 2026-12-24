@@ -215,7 +215,10 @@ vio::task_t<void> storage_handler_t::do_write_events(storage_header_t header, at
 
   bool is_leaf = input_data_id_is_leaf(header.input_id);
   if (is_leaf && !input_data_id_is_collapsed_leaf(header.input_id))
-    _seen_input_files.insert(header.input_id.data); // keyed by real input-file ids only
+  {
+    const auto part = _input_parts.find(header.input_id.data);
+    _seen_input_files.insert(part == _input_parts.end() ? header.input_id.data : part->second); // keyed by real input-file ids only
+  }
 
   uint64_t uncompressed_total = 0;
   for (auto &buf : attribute_buffers.buffers)
@@ -663,6 +666,12 @@ void storage_handler_t::register_input_file_size(uint32_t file_id, uint64_t size
 {
   std::unique_lock<std::mutex> lock(_mutex);
   _input_file_sizes[file_id] = size_bytes;
+}
+
+void storage_handler_t::register_input_part(uint32_t part_id, uint32_t first_part_id)
+{
+  std::unique_lock<std::mutex> lock(_mutex);
+  _input_parts[part_id] = first_part_id;
 }
 
 void storage_handler_t::set_compressor(compression_method_t method)

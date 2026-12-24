@@ -23,10 +23,12 @@
 
 #include <ankerl/unordered_dense.h>
 #include <optional>
+#include <string>
 
 namespace dew::converter
 {
 using namespace dew::core;
+struct input_dataset_t;
 struct input_data_source_t
 {
   input_data_id_t input_id;
@@ -53,6 +55,7 @@ struct input_data_source_impl_t
   // all_inserted_into_tree() is false forever and the processor never goes idle.
   bool pre_init_settled = false;
   bool added_this_session = false; // not persisted
+  bool is_source = false;          // see register_source. Not persisted
   uint8_t approximate_point_size_bytes = 0;
   uint32_t inserted_into_tree = 0;
   uint32_t sub_count = 0;
@@ -100,7 +103,21 @@ public:
   void handle_reading_done(input_data_id_t id);
   void handle_tree_done_with_input(input_data_id_t id);
   void handle_file_failed(input_data_id_t id);
-  // Take back files that were registered and never dispatched, as if they had not been added.
+  // Record what a dataset that is being added is made from, so that none of it is added a second time.
+  // The id if it was not known before.
+  std::optional<input_data_id_t> register_source(const std::string &name);
+  // How much of a dataset is here already.
+  struct known_dataset_t
+  {
+    bool same = false;    // this very state of it, by this name
+    bool copy = false;    // this very state of it, by another
+    bool by_name = false; // a dataset of this name
+    uint32_t sources = 0; // of what it is made from
+  };
+  known_dataset_t known_dataset(const input_dataset_t &dataset) const;
+  // The names of the inputs a dataset has points from, out of its snapshot. False if it is damaged.
+  static bool read_names(const uint8_t *data, uint32_t size, std::vector<std::string> &out);
+  // Take back files that were registered and never dispatched, as if they had not been added. Sources too.
   void forget(const std::vector<input_data_id_t> &ids);
   // Settle every file that is not dispatched yet, so that none of them is.
   void cancel_undispatched();

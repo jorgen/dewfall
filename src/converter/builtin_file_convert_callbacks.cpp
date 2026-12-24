@@ -18,9 +18,11 @@
 #include <dew/converter/builtin_file_convert_callbacks.h>
 #include <dew/converter/laszip_file_convert_callbacks.h>
 
+#include "input_dataset.hpp"
 #include "ply_file_convert_callbacks.hpp"
 
 #include <memory>
+#include <string>
 
 namespace
 {
@@ -34,6 +36,10 @@ struct builtin_handle_t
 
 dew_converter_file_convert_callbacks_t callbacks_for(const char *filename, size_t filename_size)
 {
+  // A dataset comes as its parts. One that comes whole was not opened by the converter, and is refused.
+  const std::string name(filename, filename_size);
+  if (dew::converter::dataset_part_name_t part; dew::converter::parse_dataset_part_name(name, part) || dew::converter::is_dataset_file(name))
+    return dew::converter::dataset_part_callbacks();
   return dew::converter::is_ply_file(filename, filename_size) ? dew::converter::ply_callbacks() : dew_laszip_callbacks();
 }
 

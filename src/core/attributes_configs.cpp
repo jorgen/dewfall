@@ -409,6 +409,12 @@ std::vector<std::string> attributes_configs_t::attribute_names() const
   return _attribute_name_registry;
 }
 
+uint32_t attributes_configs_t::config_count() const
+{
+  std::unique_lock<std::mutex> lock(_mutex);
+  return uint32_t(_attributes_configs.size());
+}
+
 uint32_t attributes_configs_t::attrib_name_registry_count() const
 {
   std::unique_lock<std::mutex> lock(_mutex);

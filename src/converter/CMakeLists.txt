@@ -27,6 +27,7 @@ set(private_headers
         render_node.hpp
         render_pipeline.hpp
         input_data_source_registry.hpp
+        input_dataset.hpp
         native_node_data_loader.hpp
         ply_file_convert_callbacks.hpp
 )
@@ -55,6 +56,7 @@ set(sources
         node_decode.cpp
         upload_handler.cpp
         input_data_source_registry.cpp
+        input_dataset.cpp
         attribute_amend.cpp
 )
 
