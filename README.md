@@ -80,6 +80,7 @@ dew laz input.laz --points --offset 100000 -n 5   # ...or print/extract a point 
 ```
 
 `dew convert` knobs: `-c/--compression` (zstd default), `-n/--node-points` (blob-size lever),
+`-x/--drop gps_time,...` (attributes to leave out), `@list.txt` for more inputs than a command line holds,
 `--cache`/`--cache-max-bytes` (local cache for a cloud destination). Run `dew help <command>`
 for everything else.
 

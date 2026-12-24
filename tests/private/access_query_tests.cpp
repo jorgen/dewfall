@@ -912,3 +912,85 @@ TEST_CASE("access: the points of a small leaf are in the same place at every lev
   CHECK(checked > k_lone_total);
   std::remove(path);
 }
+
+TEST_CASE("convert: a dropped attribute is not stored, and those round it keep their values")
+{
+  // The dropped one is in the middle and wider than its neighbour, so a buffer that ended up under
+  // the wrong name would have other values or another size.
+  static const char *k_dropped_path = "access_drop_test.dew";
+  g_source = make_source();
+  std::remove(k_dropped_path);
+  auto *converter = dew_converter_create(k_dropped_path, strlen(k_dropped_path), dew_open_file_semantics_truncate, nullptr);
+  REQUIRE(converter != nullptr);
+  dew_converter_file_convert_callbacks_t callbacks{};
+  callbacks.pre_init = pre_init;
+  callbacks.init = [](const char *name, size_t size, dew_converter_header_t *header, dew_attributes_t *attributes, void **user, dew_error_t **error)
+  {
+    dew_attributes_t both;
+    init(name, size, header, &both, user, error);
+    dew_attributes_add_attribute(attributes, DEW_ATTRIBUTE_XYZ, uint32_t(strlen(DEW_ATTRIBUTE_XYZ)), dew_type_i32, dew_components_3);
+    dew_attributes_add_attribute(attributes, DEW_ATTRIBUTE_GPS_TIME, uint32_t(strlen(DEW_ATTRIBUTE_GPS_TIME)), dew_type_r64, dew_components_1);
+    dew_attributes_add_attribute(attributes, DEW_ATTRIBUTE_INTENSITY, uint32_t(strlen(DEW_ATTRIBUTE_INTENSITY)), dew_type_u16, dew_components_1);
+  };
+  callbacks.convert_data = [](void *user, const dew_converter_header_t *header, const dew_attribute_t *attributes, uint32_t attribute_count, uint32_t most, dew_blob_t *buffers, uint32_t buffer_count, uint32_t *read, uint8_t *done, dew_error_t **error)
+  {
+    // The file's converter still sees everything it named.
+    if (attribute_count != 3 || buffer_count != 3 || buffers[1].size < uint64_t(most) * sizeof(double))
+    {
+      *read = 0;
+      *done = 1;
+      return;
+    }
+    memset(buffers[1].data, 0xab, buffers[1].size);
+    dew_blob_t two[] = {buffers[0], buffers[2]};
+    convert_data(user, header, attributes, 2, most, two, 2, read, done, error);
+  };
+  dew_converter_set_file_converter_callbacks(converter, callbacks);
+  dew_converter_set_node_point_limit(converter, 900);
+  CHECK(dew_converter_drop_attribute(converter, DEW_ATTRIBUTE_XYZ, uint32_t(strlen(DEW_ATTRIBUTE_XYZ))) == 0);
+  CHECK(dew_converter_drop_attribute(converter, DEW_ATTRIBUTE_GPS_TIME, uint32_t(strlen(DEW_ATTRIBUTE_GPS_TIME))) == 1);
+  CHECK(dew_converter_drop_attribute(converter, "not there", 9) == 1);
+  dew_converter_str_buffer file{"synthetic", 9};
+  dew_converter_add_data_file(converter, &file, 1);
+  dew_converter_wait_idle(converter);
+  REQUIRE(dew_converter_status(converter) == dew_conversion_status_completed);
+  dew_converter_destroy(converter);
+
+  {
+    dataset_handle_t dataset(k_dropped_path);
+    REQUIRE(dataset.handle != nullptr);
+    REQUIRE(dew_dataset_state(dataset.handle) == dew_dataset_ready);
+    for (uint32_t i = 0; i < dew_dataset_attribute_count(dataset.handle); i++)
+    {
+      char name[64]{};
+      dew_dataset_get_attribute_name(dataset.handle, i, name, sizeof(name));
+      CHECK(std::string(name) != DEW_ATTRIBUTE_GPS_TIME);
+    }
+    const char *names[] = {DEW_ATTRIBUTE_INTENSITY};
+    dew_region_request_t spec{};
+    for (int i = 0; i < 3; i++)
+    {
+      spec.aabb_min[i] = -1.0;
+      spec.aabb_max[i] = double(k_grid) + 1.0;
+    }
+    spec.lod_mode = dew_lod_full;
+    spec.attribute_names = names;
+    spec.attribute_count = 1;
+    spec.position_format = dew_position_r64_absolute;
+    spec.clip_mode = dew_clip_node;
+    auto *request = dew_dataset_request_region(dataset.handle, &spec, nullptr);
+    REQUIRE(request != nullptr);
+    REQUIRE(dew_request_wait(request, -1) == dew_request_completed);
+    dew_request_result_t result{};
+    REQUIRE(dew_request_get_result(request, &result) == 1);
+    REQUIRE(result.point_count == k_point_count);
+    const auto *positions = static_cast<const double *>(result.buffers[0].data);
+    const auto *intensity = static_cast<const uint16_t *>(result.buffers[1].data);
+    uint64_t wrong = 0;
+    for (uint64_t i = 0; i < result.point_count; i++)
+      wrong += intensity[i] != uint16_t(std::lround(positions[i * 3]) + std::lround(positions[i * 3 + 1]) * 8);
+    CHECK(wrong == 0);
+    dew_request_release(request);
+  }
+  std::remove(k_dropped_path);
+}

@@ -19,6 +19,7 @@
 
 #include <cstdio>
 #include <dew/converter/converter.h>
+#include <dew/core/default_attribute_names.h>
 
 #include "compressor.hpp"
 #include "perf_stats.hpp"
@@ -340,6 +341,15 @@ void dew_converter_set_lod_all_attributes(dew_converter_t *converter, uint8_t al
   auto config = converter->processor.tree_config_peek();
   config.lod_all_attributes = all ? 1 : 0;
   converter->processor.set_pre_init_tree_config(config);
+}
+
+uint8_t dew_converter_drop_attribute(dew_converter_t *converter, const char *name, uint32_t name_size)
+{
+  const std::string_view dropped(name, name_size);
+  if (dropped == DEW_ATTRIBUTE_XYZ)
+    return 0;
+  converter->processor.drop_attribute(dropped);
+  return 1;
 }
 
 void dew_converter_set_mutable(dew_converter_t *converter, uint8_t is_mutable)

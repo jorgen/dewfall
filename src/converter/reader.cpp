@@ -30,6 +30,7 @@
 
 #include <assert.h>
 #include <chrono>
+#include <string_view>
 
 namespace dew::converter
 {
@@ -100,6 +101,29 @@ void get_data_worker_t::work()
     return;
   }
 
+  // The file's converter fills a buffer for every attribute it named, so what is dropped is read with
+  // the rest and goes before anything else sees it.
+  dew_attributes_t file_attributes;
+  std::vector<point_format_t> file_formats;
+  std::vector<bool> dropped;
+  if (file.dropped_attributes)
+  {
+    dew_attributes_t kept;
+    for (auto &attribute : tmp_attributes.attributes)
+    {
+      const std::string_view name(attribute.name, attribute.name_size);
+      dropped.push_back(std::ranges::find(*file.dropped_attributes, name) != file.dropped_attributes->end());
+      dew_attributes_add_attribute(&file_attributes, attribute.name, attribute.name_size, attribute.type, attribute.components);
+      file_formats.emplace_back(attribute.type, attribute.components);
+      if (!dropped.back())
+        dew_attributes_add_attribute(&kept, attribute.name, attribute.name_size, attribute.type, attribute.components);
+    }
+    if (kept.attributes.size() == file_attributes.attributes.size())
+      dropped.clear();
+    else
+      tmp_attributes = std::move(kept);
+  }
+
   attributes_id_t attributes_id = attribute_configs.get_attribute_config_index(std::move(tmp_attributes));
   auto &attributes = attribute_configs.get(attributes_id);
   auto attribute_info = attribute_configs.get_format_components(attributes_id);
@@ -111,7 +135,9 @@ void get_data_worker_t::work()
   // below node_point_limit (a chunk should fill at least one node), capped so per-chunk memory
   // spikes stay bounded.
   uint64_t bytes_per_point = 0;
-  for (auto &format : attribute_info)
+  const auto &read_formats = dropped.empty() ? attribute_info : file_formats;
+  const auto &read_attributes = dropped.empty() ? attributes.attributes : file_attributes.attributes;
+  for (auto &format : read_formats)
     bytes_per_point += uint64_t(size_for_format(format.type, format.components));
   uint64_t target_points = point_reader_file.tree_config.read_chunk_byte_target / (bytes_per_point ? bytes_per_point : 1);
   uint32_t convert_size = uint32_t(std::clamp<uint64_t>(target_points, point_reader_file.tree_config.node_point_limit, k_default_max_chunk_points));
@@ -128,8 +154,8 @@ void get_data_worker_t::work()
     assert(points.header.input_id.sub + pieces_per_chunk < (1u << 30) && "reader sub ids must stay clear of the collapsed-leaf id bits");
     points.header.point_count = convert_size;
     points.attributes_id = attributes_id;
-    attribute_buffers_initialize(attribute_info, points.buffers, convert_size);
-    file.callbacks.convert_data(user_ptr, &public_header, attributes.attributes.data(), uint32_t(attributes.attributes.size()), convert_size, points.buffers.buffers.data(), uint32_t(points.buffers.buffers.size()),
+    attribute_buffers_initialize(read_formats, points.buffers, convert_size);
+    file.callbacks.convert_data(user_ptr, &public_header, read_attributes.data(), uint32_t(read_attributes.size()), convert_size, points.buffers.buffers.data(), uint32_t(points.buffers.buffers.size()),
                                 &local_points_read, &done_read_file, &local_error);
     if (local_error)
     {
@@ -138,6 +164,14 @@ void get_data_worker_t::work()
     }
     auto input_to_send = points.header.input_id;
     sub_added.post_event(std::move(input_to_send));
+    for (size_t i = dropped.size(); i-- > 0;)
+    {
+      if (dropped[i])
+      {
+        points.buffers.buffers.erase(points.buffers.buffers.begin() + std::ptrdiff_t(i));
+        points.buffers.data.erase(points.buffers.data.begin() + std::ptrdiff_t(i));
+      }
+    }
     attribute_buffers_adjust_buffers_to_size(attribute_info, points.buffers, local_points_read);
     points_read += local_points_read;
     points.header.point_count = local_points_read;

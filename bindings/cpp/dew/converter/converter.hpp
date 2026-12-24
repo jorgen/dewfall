@@ -180,6 +180,11 @@ public:
   //  substantial size cost). Must be called before dew_converter_add_data_file.
   void set_lod_all_attributes(uint8_t all) const;
 
+  //  Leave an attribute out of what is stored: the files' data for it is read and let go of. Call once for
+  //  each; it applies to files added after the call, and a file that has no such attribute is taken as it
+  //  is. Returns 0 and changes nothing for the position ("xyz"), which every point has to have.
+  uint8_t drop_attribute(std::string_view name) const;
+
   //  Keep the dataset MUTABLE: do not seal it when the input runs out.
   //
   //  Normally a tree is sealed as soon as the converter can prove no more points can land in its morton
@@ -358,6 +363,12 @@ inline void converter_t::set_tree_scale(double scale) const
 inline void converter_t::set_lod_all_attributes(uint8_t all) const
 {
   dew_converter_set_lod_all_attributes(_handle, all);
+}
+
+inline uint8_t converter_t::drop_attribute(std::string_view name) const
+{
+  uint8_t return_ = dew_converter_drop_attribute(_handle, name.data(), static_cast<uint32_t>(name.size()));
+  return return_;
 }
 
 inline void converter_t::set_mutable(uint8_t is_mutable) const

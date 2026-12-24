@@ -21,6 +21,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include <dew/converter/converter.h>
@@ -94,6 +95,8 @@ public:
   void set_pre_init_read_chunk_bytes(uint64_t bytes);
   void set_runtime_callbacks(const dew_converter_runtime_callbacks_t &runtime_callbacks, void *user_ptr);
   void set_converter_callbacks(const dew_converter_file_convert_callbacks_t &convert_callbacks);
+  // Of the files added from now on. The list is replaced and never changed, as the files being read hold it.
+  void drop_attribute(std::string_view name);
   void add_files(std::vector<std::pair<std::unique_ptr<char[]>, uint32_t>> &&input_files);
   void walk_tree(frustum_tree_walker_t &walker);
   tree_config_t tree_config();
@@ -129,6 +132,8 @@ public:
   // Source-scale adoption state (first pre-init batch may set the octree scale from the input files).
   bool _warned_missing_aabb_min = false;
   bool _tree_scale_explicit = false;
+  std::mutex _dropped_mutex;
+  std::shared_ptr<const std::vector<std::string>> _dropped_attributes;
   double _source_scale_adopted = 0.0;
 
   void about_to_block() override;

@@ -248,6 +248,14 @@ processor_t::~processor_t()
   _thread_with_event_loop.stop_and_join();
 }
 
+void processor_t::drop_attribute(std::string_view name)
+{
+  std::unique_lock<std::mutex> lock(_dropped_mutex);
+  auto names = _dropped_attributes ? *_dropped_attributes : std::vector<std::string>();
+  names.emplace_back(name);
+  _dropped_attributes = std::make_shared<const std::vector<std::string>>(std::move(names));
+}
+
 void processor_t::add_files(std::vector<std::pair<std::unique_ptr<char[]>, uint32_t>> &&input_files)
 {
   {
@@ -447,6 +455,10 @@ void processor_t::about_to_block()
     file.callbacks = _convert_callbacks;
     file.id = next_input->id;
     file.filename = next_input->name;
+    {
+      std::unique_lock<std::mutex> dropped_lock(_dropped_mutex);
+      file.dropped_attributes = _dropped_attributes;
+    }
     _point_reader.add_file(_tree_handler.tree_config(), std::move(file));
   }
   std::unique_lock<std::mutex> lock(_idle_mutex);

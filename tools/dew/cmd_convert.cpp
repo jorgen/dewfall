@@ -4,7 +4,9 @@
 #include <argh.h>
 #include <fmt/printf.h>
 #include <fmt/format.h>
+#include <fstream>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <vector>
 #include <cstring>
@@ -183,6 +185,7 @@ void print_perf_stats(const dew_converter_perf_stats_t &ps)
 struct args_t
 {
   std::vector<std::string> input;
+  std::vector<std::string> drop; // --drop: attributes to leave out
   std::string output;
   std::string connection;        // --connection spec (inline / @file / env:VAR) for a cloud output URL
   std::string cache;             // --cache: explicit local cache file for a cloud output (destination mode)
@@ -215,20 +218,46 @@ void print_convert_usage()
   fmt::print(stderr, "Usage: dew convert [options] <input.las|laz|ply> [more inputs ...]\n\n");
   fmt::print(stderr, "Convert point cloud input into a .dew dataset -- a local packed file or, with a cloud\n");
   fmt::print(stderr, "URL, uploaded incrementally while the conversion runs.\n\n");
+  fmt::print(stderr, "An input @<file> stands for the inputs that file names, one a line.\n\n");
   fmt::print(stderr, "Options:\n");
   fmt::print(stderr, "  -o, --out <url>          output: file path, dir://, s3://, az:// (default: out.dew)\n");
   fmt::print(stderr, "  -C, --connection <spec>  connection string for a cloud output (inline / @file / env:VAR)\n");
   fmt::print(stderr, "  -c, --compression <m>    none | zstd | huff0 (default: zstd)\n");
   fmt::print(stderr, "  -n, --node-points <N>    points per octree node (the blob-size lever)\n");
+  fmt::print(stderr, "  -x, --drop <a,b,...>     attributes to leave out, such as gps_time\n");
   fmt::print(stderr, "      --cache <path>       explicit local cache file for a cloud output\n");
   fmt::print(stderr, "      --cache-max-bytes <N[K|M|G]>  resident cap for the cache file\n");
   fmt::print(stderr, "  -i, --inspect            print a dataset's stats instead of converting\n");
 }
 
+// More files than fit in a command line, which on Windows is 32 KB, come in a file of their names.
+bool add_input(const std::string &name, std::vector<std::string> &input)
+{
+  if (!name.starts_with('@'))
+  {
+    input.push_back(name);
+    return true;
+  }
+  std::ifstream list(name.substr(1));
+  if (!list)
+  {
+    fmt::print(stderr, "Error: cannot read the list of inputs '{}'\n", name.substr(1));
+    return false;
+  }
+  for (std::string line; std::getline(list, line);)
+  {
+    if (line.ends_with('\r'))
+      line.pop_back();
+    if (!line.empty())
+      input.push_back(line);
+  }
+  return true;
+}
+
 bool parse_arguments(int argc, char **argv, args_t &args, int &exit_code)
 {
   argh::parser cmdl;
-  cmdl.add_params({"-o", "--out", "-u", "--url", "-C", "--connection", "-c", "--compression", "-n", "--node-points", "--cache", "--cache-max-bytes"});
+  cmdl.add_params({"-o", "--out", "-u", "--url", "-C", "--connection", "-c", "--compression", "-n", "--node-points", "-x", "--drop", "--cache", "--cache-max-bytes"});
   cmdl.parse(argc, argv);
 
   if (cmdl[{"-h", "--help"}])
@@ -237,11 +266,14 @@ bool parse_arguments(int argc, char **argv, args_t &args, int &exit_code)
     exit_code = 0; // help is not an error
     return false;
   }
-  if (!tool::check_options(cmdl, {"i", "inspect"}, {"o", "out", "u", "url", "C", "connection", "c", "compression", "n", "node-points", "cache", "cache-max-bytes"}))
+  if (!tool::check_options(cmdl, {"i", "inspect"}, {"o", "out", "u", "url", "C", "connection", "c", "compression", "n", "node-points", "x", "drop", "cache", "cache-max-bytes"}))
     return false;
 
   for (size_t i = 1; i < cmdl.pos_args().size(); i++)
-    args.input.emplace_back(cmdl[i]);
+  {
+    if (!add_input(cmdl[i], args.input))
+      return false;
+  }
 
   if (auto v = cmdl({"-o", "--out", "-u", "--url"}))
     args.output = v.str();
@@ -255,6 +287,12 @@ bool parse_arguments(int argc, char **argv, args_t &args, int &exit_code)
       fmt::print(stderr, "Error: --node-points requires a non-negative integer\n");
       return false;
     }
+  }
+  for (std::stringstream names(cmdl({"-x", "--drop"}).str()); names.good();)
+  {
+    std::string name;
+    if (std::getline(names, name, ',') && !name.empty())
+      args.drop.push_back(name);
   }
   args.cache = cmdl("--cache").str();
   if (auto v = cmdl("--cache-max-bytes"))
@@ -351,6 +389,14 @@ int cmd_convert(int argc, char **argv)
   dew_converter_set_compression(converter.get(), args.compression);
   if (args.node_point_limit > 0)
     dew_converter_set_node_point_limit(converter.get(), args.node_point_limit);
+  for (const auto &name : args.drop)
+  {
+    if (!dew_converter_drop_attribute(converter.get(), name.data(), uint32_t(name.size())))
+    {
+      fmt::print(stderr, "Error: '{}' cannot be left out\n", name);
+      return 1;
+    }
+  }
   dew_converter_add_data_file(converter.get(), input_str_buf.data(), int(input_str_buf.size()));
   dew_converter_wait_idle(converter.get());
 

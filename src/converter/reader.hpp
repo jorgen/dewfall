@@ -22,6 +22,7 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
+#include <string>
 #include <unordered_set>
 #include <vector>
 
@@ -47,6 +48,7 @@ struct get_points_file_t
   input_data_id_t id;
   input_name_ref_t filename;
   dew_converter_file_convert_callbacks_t callbacks;
+  std::shared_ptr<const std::vector<std::string>> dropped_attributes; // by name; null for none
 };
 
 struct sorted_chunk_t
