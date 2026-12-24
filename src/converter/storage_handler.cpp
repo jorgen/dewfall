@@ -89,9 +89,11 @@ dew_error_t storage_handler_t::read_index(std::unique_ptr<uint8_t[]> &free_blobs
   tree_registry_size = load.tree_registry_size;
 
   if (load.stats && load.stats_size > 0)
+  {
     _compression_stats = compression_stats_t::deserialize(load.stats.get(), load.stats_size);
     _earlier_input_files = _compression_stats.input_file_count;
     _earlier_input_bytes = _compression_stats.input_file_size_bytes;
+  }
   if (load.perf && load.perf_size > 0)
     _deserialized_perf_stats = perf_stats_t::deserialize(load.perf.get(), load.perf_size);
 
