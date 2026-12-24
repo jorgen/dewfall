@@ -2,6 +2,8 @@ set(CMAKE_INCLUDE_CURRENT_DIR ON)
 add_executable(dew
         main.cpp
         tool_common.cpp
+        convert_common.cpp
+        cmd_add.cpp
         cmd_convert.cpp
         cmd_copy.cpp
         cmd_extract.cpp

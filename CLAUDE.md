@@ -25,7 +25,8 @@ Key targets:
   get contiguous per-attribute buffers back. Depends on `dew_core` only — no renderer.
 - `private_interface_unit_tests` — internal unit tests
 - `public_interface_unit_tests` — public API unit tests
-- `dew` — the dewfall CLI: `dew convert` (full LAS/LAZ/PLY converter), `dew info` (dataset stats),
+- `dew` — the dewfall CLI: `dew convert` (full LAS/LAZ/PLY converter), `dew add` (more input into a
+  finished local dataset), `dew info` (dataset stats),
   `dew extract` (octree inspection + attribute extraction), `dew copy` (dataset copy/migration,
   also migrates pre-rename magics), `dew laz` (LAS/LAZ header/VLR/point introspection),
   `dew query` (points inside a world-space box, as CSV or raw buffers)
@@ -115,7 +116,7 @@ examples/
   renderer/            OpenGL renderer example (gl_renderer.cpp, renderer_example.cpp)
     web/                 React + WebGL2 front end (Vite; dewfall.limilind.com)
 tools/
-  dew/                 The dew CLI: main.cpp dispatch + cmd_{convert,info,extract,copy,laz}.cpp
+  dew/                 The dew CLI: main.cpp dispatch + cmd_{convert,add,info,extract,copy,laz,query}.cpp
 tests/
   private/             Internal unit tests (doctest)
   public/              Public API tests
@@ -145,7 +146,7 @@ Input Files → Reader (byte-targeted chunks, default 64 MiB / ≤8M pts)
 | `sorter.hpp/cpp` | Transforms XYZ coordinates to Morton192 codes (Z-order curve), sorts index array by morton value, reorders all attribute buffers to match. Determines LOD span from morton min/max. |
 | `morton.hpp` | Morton code types (32/64/128/192-bit), encode/decode, LOD calculation, bitwise ops. |
 | `tree.hpp/cpp` | Sparse octree. Each `tree_t` has 5 LOD levels with child bitmasks, skip arrays, and node IDs. Points routed to children by morton code. `tree_registry_t` manages all trees. Serialize/deserialize for persistence. |
-| `tree_handler.hpp/cpp` | Manages tree lifecycle. `tree_initialize()` creates root, `tree_add_points()` subdivides recursively. |
+| `tree_handler.hpp/cpp` | Manages tree lifecycle. `tree_initialize()` creates root, `tree_add_points()` subdivides recursively. Adding to a finished local dataset (an *extension*, decided in `processor_t::handle_new_files`): trees are loaded as points reach them, a sealed one goes back to `building`, each interior node on the way loses its LOD unit and so is the only kind the next pass makes again; one pass and one checkpoint after all inputs, `abandon()` if anything failed. |
 | `tree_collapse.hpp/cpp` | Leaf collapse at finality: when a subtree drops below the done-morton watermark, each leaf's chunk subsets are k-way-merged into the leaf's own storage unit (collapsed ids, high `sub` bit 30) and the ingest chunks are freed via the checkpoint machinery once no tree references them (`tree_registry_t::chunk_tree_refs`). Runs at the start of each LOD pass; finality is gated on `tree_t::leaves_collapsed`. |
 | `tree_lod_generator.hpp/cpp` | Bottom-up LOD generation. `lod_worker_t` reads child nodes, samples/aggregates, writes lower-resolution buffers. Batched for parallel execution. |
 | `storage_handler.hpp/cpp` | File I/O with compression. `blob_manager_t` tracks free space (100MB pages). `lru_cache_t` for read caching. Async read with condition variable. |
@@ -177,7 +178,7 @@ dew_converter_set_file_converter_callbacks(converter, callbacks);
 dew_converter_set_runtime_callbacks(converter, callbacks);
 
 // Add input and process
-dew_converter_add_data_file(converter, buffers, buffer_count);
+dew_converter_add_data_file(converter, buffers, buffer_count);  // also to a finished local dataset, opened with open_existing
 dew_converter_wait_idle(converter, &error);
 
 // Query results

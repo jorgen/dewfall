@@ -61,7 +61,7 @@ toolkit needs the X11 and Wayland development packages, on Debian and Ubuntu
 
 ## The `dew` CLI
 
-One binary, five subcommands — this is the full-fledged converter and dataset toolbox:
+One binary, seven subcommands — this is the full-fledged converter and dataset toolbox:
 
 ```bash
 dew convert input.laz -o output.dew        # convert (multiple inputs / wildcards work too)
@@ -69,6 +69,7 @@ dew convert a.ply b.ply -o output.dew      # PLY as well: ascii or binary
 dew convert *.laz -o s3://bucket/set \
     -C 'region=eu-north-1'                 # convert straight into a bucket: finished subtrees
                                            # upload incrementally while the conversion runs
+dew add output.dew more.laz                # add to a local dataset: only what changes is rewritten
 dew info output.dew                        # compression / performance / cache statistics
 dew info s3://bucket/set \
     -C 'region=eu-north-1;anonymous=true'  # ...works on cloud datasets too
@@ -83,6 +84,11 @@ dew laz input.laz --points --offset 100000 -n 5   # ...or print/extract a point 
 `-x/--drop gps_time,...` (attributes to leave out), `@list.txt` for more inputs than a command line holds,
 `--cache`/`--cache-max-bytes` (local cache for a cloud destination). Run `dew help <command>`
 for everything else.
+
+`dew add` works on any finished local dataset, wherever the new points lie: the leaves that get points and
+the nodes above them are rewritten, the rest of the file stays as it is, and the space of what is replaced is
+used for what comes next. All inputs of a run are added in one commit or not at all. Attributes the dataset
+does not have are left out and listed, unless `-a/--all-attributes` is given.
 
 ## Driving the converter from code
 

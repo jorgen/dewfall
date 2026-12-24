@@ -38,6 +38,7 @@ struct command_t
 
 constexpr command_t k_commands[] = {
   {"convert", cmd_convert, "convert point cloud input (LAS/LAZ, PLY) into a .dew dataset, locally or straight into a bucket"},
+  {"add", cmd_add, "add point cloud input to a local .dew dataset, writing only the parts that change"},
   {"info", cmd_info, "compression / performance / cache statistics for a dataset"},
   {"extract", cmd_extract, "inspect a dataset's octree and extract attribute buffers"},
   {"copy", cmd_copy, "copy a dataset between storage locations (packed file, dir://, s3://, az://)"},

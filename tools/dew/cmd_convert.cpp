@@ -1,18 +1,15 @@
 #include "commands.hpp"
+#include "convert_common.hpp"
 #include "tool_common.hpp"
 
 #include <argh.h>
 #include <fmt/printf.h>
 #include <fmt/format.h>
-#include <fstream>
 #include <memory>
-#include <sstream>
 #include <string>
 #include <vector>
 #include <cstring>
 #include <cstdlib>
-#include <cinttypes>
-#include <numeric>
 
 #include <dew/converter/connection_cli.h>
 #include <dew/converter/converter.h>
@@ -20,58 +17,7 @@
 namespace
 {
 
-using tool::format_number;
-using tool::get_error_string;
-using tool::method_name;
-using tool::type_name;
-
-struct callback_data_t
-{
-  bool had_errors = false;
-  dew_converter_t *converter = nullptr;
-};
-
-void converter_progress_callback_t(void *user_data, float progress)
-{
-  (void)progress;
-  auto *data = static_cast<callback_data_t *>(user_data);
-  dew_converter_perf_stats_t stats;
-  dew_converter_get_live_perf_stats(data->converter, &stats);
-  fmt::print(stderr, "\r[{:.1f}s] read: {} ops  sort: {} ops  write: {} ops  {:.1f} MB/s",
-             stats.total_time_seconds,
-             stats.source_read.operation_count,
-             stats.sort.operation_count,
-             stats.source_write.operation_count,
-             stats.overall_mbps);
-  // Destination mode only (returns false otherwise): the incremental-upload side of the pipeline.
-  dew_converter_upload_state_t upload = {};
-  if (dew_converter_get_upload_state(data->converter, &upload))
-  {
-    fmt::print(stderr, "  up: {:.1f} MB / {} bands{}", double(upload.bytes_uploaded) / (1024.0 * 1024.0), upload.bands_committed, upload.upload_parked ? " [PARKED]" : "");
-    if (upload.cache_max_bytes)
-      fmt::print(stderr, "  cache: {:.0f}/{:.0f} MB", double(upload.cache_resident_bytes) / (1024.0 * 1024.0), double(upload.cache_max_bytes) / (1024.0 * 1024.0));
-  }
-}
-
-void converter_warning_callback_t(void *user_data, const char *message)
-{
-  (void)user_data;
-  fmt::print("Warning: {}\n", message);
-}
-
-void converter_error_callback_t(void *user_data, const struct dew_error_t *error)
-{
-  auto *data = static_cast<callback_data_t *>(user_data);
-  data->had_errors = true;
-  auto error_str = get_error_string(error);
-  fmt::print("Error: {}\n", error_str);
-}
-
-void converter_done_callback_t(void *user_data)
-{
-  (void)user_data;
-  fmt::print(stderr, "\n");
-}
+using namespace tool;
 
 void upload_error_callback_t(void *user_data, const struct dew_error_t *error, uint8_t parked)
 {
@@ -104,82 +50,6 @@ dew_converter_compression_t parse_compression(const char *str)
     return dew_converter_compression_huff0;
   fmt::print(stderr, "Unknown compression '{}', using zstd\n", str);
   return dew_converter_compression_zstd;
-}
-
-std::string format_str(dew_type_t type, dew_components_t components)
-{
-  return fmt::format("{}x{}", type_name(type), static_cast<int>(components));
-}
-
-void print_compression_stats(const dew_converter_stats_t &stats)
-{
-  fmt::print("\nCompression Statistics:\n");
-  fmt::print("  Input files:    {}\n", format_number(stats.input_file_count));
-  if (stats.input_file_size_bytes > 0)
-  {
-    double size_gb = double(stats.input_file_size_bytes) / (1024.0 * 1024.0 * 1024.0);
-    fmt::print("  Source size:    {:.2f} GB\n", size_gb);
-  }
-  fmt::print("  Total buffers:  {}\n", format_number(stats.total_buffer_count));
-  fmt::print("  Method:         {}\n", method_name(stats.compression_method));
-  fmt::print("\n");
-
-  fmt::print("  {:<20s} {:<8s} {:>10s} {:>16s} {:>16s} {:>8s}\n", "Attribute", "Format", "Buffers", "Uncompressed", "Compressed", "Ratio");
-
-  uint64_t total_buffers = 0, total_uncompressed = 0, total_compressed = 0;
-  for (uint32_t i = 0; i < stats.attribute_count; i++)
-  {
-    auto &a = stats.attributes[i];
-    double ratio = a.compressed_bytes > 0 ? static_cast<double>(a.uncompressed_bytes) / static_cast<double>(a.compressed_bytes) : 0.0;
-    fmt::print("  {:<20s} {:<8s} {:>10s} {:>16s} {:>16s} {:>7.2f}x\n",
-               a.name, format_str(a.type, a.components),
-               format_number(a.buffer_count), format_number(a.uncompressed_bytes),
-               format_number(a.compressed_bytes), ratio);
-    total_buffers += a.buffer_count;
-    total_uncompressed += a.uncompressed_bytes;
-    total_compressed += a.compressed_bytes;
-  }
-
-  fmt::print("  {:-<87s}\n", "");
-  double total_ratio = total_compressed > 0 ? static_cast<double>(total_uncompressed) / static_cast<double>(total_compressed) : 0.0;
-  fmt::print("  {:<20s} {:<8s} {:>10s} {:>16s} {:>16s} {:>7.2f}x\n",
-             "Total", "", format_number(total_buffers), format_number(total_uncompressed),
-             format_number(total_compressed), total_ratio);
-}
-
-void print_perf_stats(const dew_converter_perf_stats_t &ps)
-{
-  double overall = ps.total_time_seconds > 0 ? ps.total_bytes_written_mb / ps.total_time_seconds : 0;
-
-  fmt::print(stderr, "\n--- Performance Summary ---\n");
-  fmt::print(stderr, "  Total time:          {:.2f}s\n", ps.total_time_seconds);
-  fmt::print(stderr, "  Total written:       {:.2f} MB ({:.2f} MB/s)\n", ps.total_bytes_written_mb, overall);
-
-  if (ps.source_read.operation_count > 0)
-  {
-    double read_mb = double(ps.source_read.total_bytes) / 1e6;
-    double read_s = double(ps.source_read.total_time_us) / 1e6;
-    fmt::print(stderr, "  Source reading:      {:.2f} MB in {:.2f}s ({:.2f} MB/s)\n", read_mb, read_s, ps.source_read.avg_mbps);
-  }
-
-  if (ps.sort.operation_count > 0)
-    fmt::print(stderr, "  Sorting:             avg {:.2f} MB/s, peak {:.2f} MB/s, low {:.2f} MB/s\n", ps.sort.avg_mbps, ps.sort.peak_mbps, ps.sort.low_mbps);
-
-  if (ps.source_write.operation_count > 0)
-    fmt::print(stderr, "  Source write IO:     avg {:.2f} MB/s, peak {:.2f} MB/s, low {:.2f} MB/s\n", ps.source_write.avg_mbps, ps.source_write.peak_mbps, ps.source_write.low_mbps);
-
-  if (ps.tree_build_seconds > 0)
-    fmt::print(stderr, "  Tree building:       {:.2f}s\n", ps.tree_build_seconds);
-
-  if (ps.lod_generation_seconds > 0)
-  {
-    fmt::print(stderr, "  LOD generation:      {:.2f}s\n", ps.lod_generation_seconds);
-    if (ps.lod_read.operation_count > 0)
-      fmt::print(stderr, "    LOD read IO:       avg {:.2f} MB/s, peak {:.2f} MB/s, low {:.2f} MB/s\n", ps.lod_read.avg_mbps, ps.lod_read.peak_mbps, ps.lod_read.low_mbps);
-    if (ps.lod_write.operation_count > 0)
-      fmt::print(stderr, "    LOD write IO:      avg {:.2f} MB/s, peak {:.2f} MB/s, low {:.2f} MB/s\n", ps.lod_write.avg_mbps, ps.lod_write.peak_mbps, ps.lod_write.low_mbps);
-  }
-  fmt::print(stderr, "---\n");
 }
 
 struct args_t
@@ -230,30 +100,6 @@ void print_convert_usage()
   fmt::print(stderr, "  -i, --inspect            print a dataset's stats instead of converting\n");
 }
 
-// More files than fit in a command line, which on Windows is 32 KB, come in a file of their names.
-bool add_input(const std::string &name, std::vector<std::string> &input)
-{
-  if (!name.starts_with('@'))
-  {
-    input.push_back(name);
-    return true;
-  }
-  std::ifstream list(name.substr(1));
-  if (!list)
-  {
-    fmt::print(stderr, "Error: cannot read the list of inputs '{}'\n", name.substr(1));
-    return false;
-  }
-  for (std::string line; std::getline(list, line);)
-  {
-    if (line.ends_with('\r'))
-      line.pop_back();
-    if (!line.empty())
-      input.push_back(line);
-  }
-  return true;
-}
-
 bool parse_arguments(int argc, char **argv, args_t &args, int &exit_code)
 {
   argh::parser cmdl;
@@ -288,12 +134,7 @@ bool parse_arguments(int argc, char **argv, args_t &args, int &exit_code)
       return false;
     }
   }
-  for (std::stringstream names(cmdl({"-x", "--drop"}).str()); names.good();)
-  {
-    std::string name;
-    if (std::getline(names, name, ',') && !name.empty())
-      args.drop.push_back(name);
-  }
+  args.drop = split_names(cmdl({"-x", "--drop"}).str());
   args.cache = cmdl("--cache").str();
   if (auto v = cmdl("--cache-max-bytes"))
     args.cache_max_bytes = parse_byte_size(v.str().c_str());
@@ -379,9 +220,7 @@ int cmd_convert(int argc, char **argv)
   if (args.cache_max_bytes)
     dew_converter_set_cache_max_bytes(converter.get(), args.cache_max_bytes);
   callback_data_t cb_data;
-  cb_data.converter = converter.get();
-  dew_converter_runtime_callbacks_t runtime_callbacks = {&converter_progress_callback_t, &converter_warning_callback_t, &converter_error_callback_t, &converter_done_callback_t};
-  dew_converter_set_runtime_callbacks(converter.get(), runtime_callbacks, &cb_data);
+  install_callbacks(converter.get(), cb_data);
   dew_converter_upload_callbacks_t upload_callbacks = {};
   upload_callbacks.error = &upload_error_callback_t;
   upload_callbacks.done = &upload_done_callback_t;
@@ -389,24 +228,11 @@ int cmd_convert(int argc, char **argv)
   dew_converter_set_compression(converter.get(), args.compression);
   if (args.node_point_limit > 0)
     dew_converter_set_node_point_limit(converter.get(), args.node_point_limit);
-  for (const auto &name : args.drop)
-  {
-    if (!dew_converter_drop_attribute(converter.get(), name.data(), uint32_t(name.size())))
-    {
-      fmt::print(stderr, "Error: '{}' cannot be left out\n", name);
-      return 1;
-    }
-  }
+  if (!drop_attributes(converter.get(), args.drop))
+    return 1;
   dew_converter_add_data_file(converter.get(), input_str_buf.data(), int(input_str_buf.size()));
   dew_converter_wait_idle(converter.get());
 
-  dew_converter_perf_stats_t perf_stats;
-  dew_converter_get_live_perf_stats(converter.get(), &perf_stats);
-  print_perf_stats(perf_stats);
-
-  dew_converter_stats_t stats;
-  dew_converter_get_compression_stats(converter.get(), &stats);
-  print_compression_stats(stats);
-
+  print_run_stats(converter.get());
   return cb_data.had_errors ? 1 : 0;
 }
