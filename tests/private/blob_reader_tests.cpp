@@ -44,7 +44,10 @@
 #include <coroutine>
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
+#include <cstdio>
+#include <mutex>
 #include <string>
 
 using namespace dew::core;
@@ -68,7 +71,17 @@ struct reader_fixture_t : vio::about_to_block_t
 
   void about_to_block() override {}
   void on_index_written() {}
-  void on_storage_error(const dew_error_t &&) {}
+  void on_storage_error(const dew_error_t &&)
+  {
+    std::unique_lock<std::mutex> lock(mutex);
+    storage_errors++;
+    cond.notify_all();
+  }
+  bool wait_for_storage_errors(int count)
+  {
+    std::unique_lock<std::mutex> lock(mutex);
+    return cond.wait_for(lock, std::chrono::seconds(20), [this, count] { return storage_errors >= count; });
+  }
 
   // Write one attribute blob and return where it landed.
   storage_location_t write_blob(uint32_t point_count)
@@ -105,6 +118,9 @@ struct reader_fixture_t : vio::about_to_block_t
     return written[0];
   }
 
+  std::mutex mutex;
+  std::condition_variable cond;
+  int storage_errors = 0;
   dew_error_t error;
   vio::thread_pool_t pool;
   vio::thread_with_event_loop_t loop_thread;
@@ -115,8 +131,6 @@ struct reader_fixture_t : vio::about_to_block_t
   dew::converter::storage_handler_t storage;
 
   uint32_t next_id = 0;
-  std::mutex mutex;
-  std::condition_variable cond;
   bool done = false;
   std::vector<storage_location_t> written;
 };
@@ -189,6 +203,33 @@ TEST_CASE("blob_reader: a cancelled read still completes exactly once")
   // Cancellation is advisory: the read may already have finished. Either way the request reaches a
   // terminal state and the hook runs once -- never zero times, which would hang a waiter forever.
   REQUIRE(fired.load() == 1);
+}
+
+TEST_CASE("blob_reader: data that is damaged is reported like a read that failed")
+{
+  reader_fixture_t fixture;
+  fixture.storage.set_compressor(compression_method_t::zstd);
+  const auto location = fixture.write_blob(20000);
+  {
+    FILE *file = fopen("blob_reader_test_cache_file", "r+b");
+    REQUIRE(file);
+    REQUIRE(fseek(file, long(location.offset + location.size / 2), SEEK_SET) == 0);
+    const unsigned char damage[64] = {0xff, 0x13, 0xff};
+    REQUIRE(fwrite(damage, 1, sizeof(damage), file) == sizeof(damage));
+    fclose(file);
+  }
+
+  // From the file, from the cache of compressed bytes, and from there on the pool.
+  int errors = 0;
+  for (const bool decompress_inline : {true, true, false})
+  {
+    const auto request = fixture.storage.read(location, read_options_t{false, decompress_inline, {}});
+    request->wait_for_read();
+    CHECK(request->error.code != 0);
+    errors++;
+    CHECK(fixture.wait_for_storage_errors(errors));
+    CHECK(fixture.storage.blob_error_count() == uint32_t(errors));
+  }
 }
 
 TEST_CASE("blob_reader: a write invalidates the cached bytes for a reused offset")

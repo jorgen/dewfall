@@ -228,6 +228,7 @@ public:
   [[nodiscard]] perf_stats_t &perf_stats() { return _perf_stats; }
 
 private:
+  void fail_damaged(read_request_t &request, const storage_location_t &location, dew_error_t &&error);
   void handle_read_request(std::shared_ptr<read_request_t> &&read_request, storage_location_t &&location);
   vio::task_t<void> do_read_request(std::shared_ptr<read_request_t> read_request, storage_location_t location);
 

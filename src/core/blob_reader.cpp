@@ -253,6 +253,16 @@ struct decompress_timer_t
 };
 } // namespace
 
+// Told to the whole conversion like a read that failed, and not only to who asked: a pass that builds on
+// other nodes leaves out what it cannot read, and nothing else would say that the result lacks points.
+void blob_reader_t::fail_damaged(read_request_t &request, const storage_location_t &location, dew_error_t &&error)
+{
+  request.error = {error.code, fmt::format("The {} bytes at {} are damaged: {}", location.size, location.offset, error.msg)};
+  note_blob_error();
+  auto to_send = request.error;
+  _storage_error.post_event(std::move(to_send));
+}
+
 void blob_reader_t::invalidate(storage_location_t location)
 {
   const cache_key_t key{location.file_id, location.offset};
@@ -325,8 +335,8 @@ std::shared_ptr<read_request_t> blob_reader_t::read(storage_location_t location,
       // cache hit inline here is what spikes "Refine" -- a camera move that re-exposes many still-cached blobs
       // fires dozens of decompresses in one frame. Hand it to the shared pool instead; the request completes
       // (is_done() flips) when the worker lands, one/few frames later, off the render thread. The pool is
-      // drained at teardown (~processor thread_pool.join), and this task touches neither backend nor loop, only the error count.
-      _thread_pool.enqueue_detached([this, ret, data = cv.compressed_data, size = cv.compressed_size]() {
+      // drained at teardown (~processor thread_pool.join), and this task touches neither backend nor loop, only the error count and pipe.
+      _thread_pool.enqueue_detached([this, ret, location, data = cv.compressed_data, size = cv.compressed_size]() {
         auto decompressed = decompress_any(data.get(), size);
         if (decompressed.error.code == 0)
         {
@@ -336,8 +346,7 @@ std::shared_ptr<read_request_t> blob_reader_t::read(storage_location_t location,
         }
         else
         {
-          ret->error = std::move(decompressed.error);
-          note_blob_error();
+          fail_damaged(*ret, location, std::move(decompressed.error));
         }
         complete_read_request(*ret);
       });
@@ -361,8 +370,7 @@ std::shared_ptr<read_request_t> blob_reader_t::read(storage_location_t location,
       }
       else
       {
-        ret->error = std::move(decompressed.error);
-        note_blob_error();
+        fail_damaged(*ret, location, std::move(decompressed.error));
       }
     }
     else
@@ -454,8 +462,7 @@ vio::task_t<void> blob_reader_t::do_read_request(std::shared_ptr<read_request_t>
       }
       else
       {
-        read_request->error = std::move(decompressed.error);
-        note_blob_error();
+        fail_damaged(*read_request, location, std::move(decompressed.error));
       }
     }
   }
