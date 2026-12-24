@@ -86,6 +86,7 @@ public:
   size_t get_free_sections_count() const;
   size_t get_pages_count() const;
   section_t get_free_section(page_t page, size_t n) const;
+  uint64_t get_free_bytes(page_t page) const;
   offset_t get_file_size() const;
   uint32_t calculate_serialized_size() const;
   serialized_free_blob_manager_t serialize();

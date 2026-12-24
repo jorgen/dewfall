@@ -1,6 +1,10 @@
 #include "blob_manager.hpp" // Replace with the correct path to your header
 #include <doctest/doctest.h>
 
+#include <map>
+#include <random>
+#include <vector>
+
 TEST_CASE("Blob registration")
 {
   free_blob_manager_t manager;
@@ -579,4 +583,66 @@ TEST_CASE("free_blob_manager: a spillover allocation must consume the previous p
   const bool overlaps = b.data < a.data + spanning && a.data < b.data + 2048;
   INFO("first allocation [", a.data, ", ", a.data + spanning, ")  second [", b.data, ", ", b.data + 2048, ")");
   CHECK_FALSE(overlaps);
+}
+
+TEST_CASE("free_blob_manager: only the first section of a page joins the tail of the page before")
+{
+  // Free space that ends a page can be used with free space that begins the next, and with nothing further
+  // into it. A section there was taken to be larger by the tail, and what came back started that much
+  // before it, on top of what is stored there.
+  using manager_t = free_blob_manager_t;
+  constexpr uint64_t page = manager_t::FREE_BLOB_MANAGER_PAGE_SIZE;
+  manager_t manager;
+  REQUIRE(manager.register_blob({uint32_t(page)}).data == 0);
+  REQUIRE(manager.register_blob({uint32_t(page)}).data == page);
+  REQUIRE(manager.unregister_blob({page - 4096}, {4096}));
+  REQUIRE(manager.unregister_blob({page}, {1024}));
+  REQUIRE(manager.unregister_blob({page + 50000}, {8192}));
+
+  const auto blob = manager.register_blob({10000}); // more than the tail and the head, and than what is at 50000
+  CHECK(blob.data == 2 * page);
+  CHECK(manager.register_blob({8192}).data == page + 50000);
+}
+
+TEST_CASE("free_blob_manager: nothing is ever on top of anything else")
+{
+  using manager_t = free_blob_manager_t;
+  for (uint32_t seed = 0; seed < 20; seed++)
+  {
+    std::mt19937 random(seed);
+    // From many to a page up to several pages for one, so that the runs over the edge of a page are common.
+    const uint32_t largest = manager_t::FREE_BLOB_MANAGER_PAGE_SIZE / 16 * (1u << (seed % 6));
+    manager_t manager;
+    std::map<uint64_t, uint32_t> live;
+    uint64_t in_use = 0;
+    uint32_t overlaps = 0, refused = 0, lost = 0;
+    for (int step = 0; step < 3000; step++)
+    {
+      if (live.empty() || random() % 100 < (step / 500 % 2 ? 40u : 60u))
+      {
+        const uint32_t size = 1 + random() % largest;
+        const uint64_t at = manager.register_blob({size}).data;
+        const auto next = live.lower_bound(at);
+        overlaps += next != live.end() && next->first < at + size;
+        overlaps += next != live.begin() && std::prev(next)->first + std::prev(next)->second > at;
+        if (live.emplace(at, size).second)
+          in_use += size;
+      }
+      else
+      {
+        auto it = std::next(live.begin(), random() % live.size());
+        refused += !manager.unregister_blob({it->first}, {it->second});
+        in_use -= it->second;
+        live.erase(it);
+      }
+      uint64_t is_free = 0;
+      for (uint32_t p = 0; p <= manager.get_file_size().data / manager_t::FREE_BLOB_MANAGER_PAGE_SIZE; p++)
+        is_free += manager.get_free_bytes(p);
+      lost += is_free + in_use != manager.get_file_size().data;
+    }
+    INFO("seed ", seed);
+    CHECK(overlaps == 0);
+    CHECK(refused == 0);
+    CHECK(lost == 0);
+  }
 }

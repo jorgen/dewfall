@@ -31,7 +31,8 @@ free_blob_manager_t::offset_t free_blob_manager_t::register_blob(blob_size_t siz
   page_t spillover_page = 0;
   for (auto page_it = _free_sections_by_page.begin(); page_it != _free_sections_by_page.end(); ++page_it)
   {
-    auto &[page_number, sections] = *page_it;
+    const page_t page_number = page_it->first; // a copy: erasing the page puts another in its place
+    auto &sections = page_it->second;
     uint64_t page_offset = uint64_t(page_number) * FREE_BLOB_MANAGER_PAGE_SIZE;
     if (spillover_page + 1 != page_number || (sections.size() && sections.front().offset.data != page_offset))
     {
@@ -99,6 +100,9 @@ free_blob_manager_t::offset_t free_blob_manager_t::register_blob(blob_size_t siz
         }
         return return_offset;
       }
+      // The tail of the page before ends where this page begins, so only the first section continues it.
+      if (sections.size() > 1)
+        spillover_from_last_page = {0};
     }
 
     if (sections.size() && sections.back().offset.data + sections.back().size.data == page_offset + free_blob_manager_t::FREE_BLOB_MANAGER_PAGE_SIZE)
@@ -238,6 +242,17 @@ size_t free_blob_manager_t::get_pages_count() const
 free_blob_manager_t::section_t free_blob_manager_t::get_free_section(page_t page, size_t n) const
 {
   return _free_sections_by_page.at(page)[n];
+}
+
+uint64_t free_blob_manager_t::get_free_bytes(page_t page) const
+{
+  uint64_t size = 0;
+  if (const auto it = _free_sections_by_page.find(page); it != _free_sections_by_page.end())
+  {
+    for (auto &section : it->second)
+      size += section.size.data;
+  }
+  return size;
 }
 
 free_blob_manager_t::offset_t free_blob_manager_t::get_file_size() const
