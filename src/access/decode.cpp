@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <iterator>
 #include <type_traits>
 
 namespace dew::access
@@ -83,6 +84,36 @@ struct run_selector_t
       out.push_back({begin, end - begin});
   }
 
+  // The bits left over above the whole levels say nothing of where a point is.
+  static uint64_t spare(const MORTON_T &code)
+  {
+    constexpr int words = int(std::size(MORTON_T{}.data));
+    constexpr int width = int(sizeof(code.data[0]) * 8);
+    constexpr int bits = width * words % 3;
+    if constexpr (bits == 0)
+      return 0;
+    else
+      return uint64_t(code.data[words - 1]) >> (width - bits);
+  }
+
+  // Datasets written before the LOD nodes left those bits out have some that are sorted by them first, so
+  // that the points come as a few sorted parts.
+  void select_all(uint32_t count)
+  {
+    for (uint32_t begin = 0; begin < count;)
+    {
+      const auto *end = std::partition_point(codes + begin, codes + count, [part = spare(codes[begin])](const MORTON_T &code) { return spare(code) <= part; });
+      const auto next = uint32_t(end - codes);
+      if (next <= begin)
+      {
+        keep(begin, count);
+        return;
+      }
+      select(begin, next);
+      begin = next;
+    }
+  }
+
   // Codes that agree on every bit above `bit` fill a box whose corners are the code with the rest of
   // its bits all zero and all one. The first and last of a sorted run give that bit, so the box shrinks
   // to the points as the run is split, and empty space costs nothing. At most 192 deep.
@@ -129,6 +160,11 @@ struct run_selector_t
       else
         high = middle;
     }
+    if (low == begin || low == end) // they are not sorted, and it would never end
+    {
+      keep(begin, end);
+      return;
+    }
     select(begin, low);
     select(low, end);
   }
@@ -160,7 +196,7 @@ uint32_t select_runs(const void *morton_data, uint32_t point_count, point_format
     hi[c] = high < most ? uint64_t(std::max(high, 0.0)) + slack : ~uint64_t(0);
   }
 
-  const auto run = [&]<typename MORTON_T>(const MORTON_T *codes) { run_selector_t<MORTON_T>{codes, cell_min, {lo[0], lo[1], lo[2]}, {hi[0], hi[1], hi[2]}, out}.select(0, point_count); };
+  const auto run = [&]<typename MORTON_T>(const MORTON_T *codes) { run_selector_t<MORTON_T>{codes, cell_min, {lo[0], lo[1], lo[2]}, {hi[0], hi[1], hi[2]}, out}.select_all(point_count); };
   switch (format.type)
   {
   case dew_type_m32:

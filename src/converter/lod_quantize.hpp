@@ -92,6 +92,16 @@ inline std::vector<float> make_lod_random_offsets()
   return offsets;
 }
 
+// A code as an LOD node stores it. A source of the node's own type may have the bits set that are left over above the
+// whole levels, and a wider one loses them on the way: were both kept, they would not sort as the points do.
+template <typename S_M, typename T, size_t N>
+inline void store_lod_code(const S_M &code, const morton::morton192_t &source_min, morton::morton_t<T, N> &out)
+{
+  morton::morton_t<T, N> cast;
+  morton::morton_cast(code, source_min, cast);
+  morton::morton_downcast(cast, out);
+}
+
 // Scan a morton-sorted [offset, offset+point_count) window of `source` and emit ONE representative per
 // occupied cell of width maskWidth: a cell closes when a point exceeds create_max(maskWidth, cell_start); the
 // representative is picked at range_start + random_offsets[...]*range_size (the final cell uses the median).
@@ -121,7 +131,7 @@ inline void find_indices_to_quantize(input_data_id_t input_id, const morton::mor
     auto index_into_random_offsets = (range_start + (range_size / 2)) % random_offsets.size();
     auto index = range_start + uint32_t(random_offsets[index_into_random_offsets] * (range_size));
     auto &to_lod = morton_to_lod.emplace_back();
-    morton::morton_cast(source_it[index], node_min, to_lod.morton);
+    store_lod_code(source_it[index], node_min, to_lod.morton);
     to_lod.index.data = offset.data + index;
     to_lod.id = input_id;
 
@@ -131,7 +141,7 @@ inline void find_indices_to_quantize(input_data_id_t input_id, const morton::mor
   auto index = range_start + ((point_count.data - range_start) / 2);
   auto &to_lod = morton_to_lod.emplace_back();
   to_lod.id = input_id;
-  morton::morton_cast(source_it[index], node_min, to_lod.morton);
+  store_lod_code(source_it[index], node_min, to_lod.morton);
   to_lod.index.data = offset.data + index;
 }
 

@@ -332,7 +332,7 @@ TEST_CASE("access: point clipping returns only the points inside the box")
 // Sorted codes of one width, a box, and the points clip_to_box keeps of everything: searching must lead
 // to the same points in the same order, whatever the width of the codes and wherever the box lies.
 template <typename MORTON_T>
-static void check_runs(dew_type_t type, int lod_span, uint32_t seed)
+static void check_runs(dew_type_t type, int lod_span, uint32_t seed, bool kept_spare = false)
 {
   using namespace dew::access;
   tree_config_t config;
@@ -368,6 +368,17 @@ static void check_runs(dew_type_t type, int lod_span, uint32_t seed)
   std::vector<MORTON_T> codes(world.size());
   for (size_t i = 0; i < world.size(); i++)
     morton::morton_downcast(world[i], codes[i]);
+  if (kept_spare)
+  {
+    // As LOD nodes were written once: some codes have the bits above the whole levels, and they are sorted with them.
+    if constexpr (sizeof(MORTON_T) == 8)
+    {
+      REQUIRE((header_min.data[0] >> 63) == 1);
+      for (size_t i = 0; i < codes.size(); i += 1 + i % 3)
+        codes[i].data[0] |= uint64_t(1) << 63;
+      std::sort(codes.begin(), codes.end(), [](const auto &a, const auto &b) { return a < b; });
+    }
+  }
 
   const point_format_t format{type, dew_components_1};
   const uint32_t count = uint32_t(codes.size());
@@ -435,9 +446,25 @@ TEST_CASE("access: a box in sorted codes is found by searching, for every width 
     check_runs<morton::morton32_t>(dew_type_m32, 9, seed);
     check_runs<morton::morton64_t>(dew_type_m64, 12, seed);
     check_runs<morton::morton64_t>(dew_type_m64, 19, seed);
+    check_runs<morton::morton64_t>(dew_type_m64, 20, seed, true);
     check_runs<morton::morton128_t>(dew_type_m128, 26, seed);
     check_runs<morton::morton192_t>(dew_type_m192, 26, seed);
   }
+}
+
+TEST_CASE("access: codes in no order at all are kept, and it ends")
+{
+  using namespace dew::core;
+  std::vector<morton::morton64_t> codes(1000);
+  for (size_t i = 0; i < codes.size(); i++)
+    codes[i].data[0] = (i * 7919) % 1000 * 1000;
+  const double lo[3] = {5, 5, 5};
+  const double hi[3] = {20, 20, 20};
+  tree_config_t config{};
+  config.scale = 1;
+  std::vector<dew::access::point_run_t> runs;
+  const uint32_t total = dew::access::select_runs(codes.data(), uint32_t(codes.size()), {dew_type_m64, dew_components_1}, {}, 19, config, lo, hi, runs);
+  CHECK(total <= uint32_t(codes.size()));
 }
 
 TEST_CASE("access: many overlapping requests at once each get their own box")

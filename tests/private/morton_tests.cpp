@@ -3,6 +3,7 @@
 #include <fmt/printf.h>
 
 #include <morton.hpp>
+#include <lod_quantize.hpp>
 #include <morton_tree_coordinate_transform.hpp>
 
 using namespace dew::core;
@@ -678,4 +679,33 @@ TEST_CASE("morton: upcasting gives back every bit that downcasting took")
   morton::morton_upcast(narrow, world, back64);
   back64.data[0] &= ~uint64_t(0) >> 1;
   CHECK(back64 == expected64);
+}
+
+// One child of an LOD node may have codes of the node's own type, with the bit above its whole levels, and another
+// wider ones. Were that bit kept, the points of the first would be sorted after all of the second's.
+TEST_CASE("lod: a node's codes are the same whatever type its children had")
+{
+  const uint64_t top = uint64_t(1) << 63;
+  std::vector<morton::morton192_t> wide(100);
+  std::vector<morton::morton64_t> narrow(wide.size());
+  for (size_t i = 0; i < wide.size(); i++)
+  {
+    wide[i].data[0] = top | (i << 40);
+    wide[i].data[1] = 5;
+    wide[i].data[2] = 0;
+    narrow[i].data[0] = wide[i].data[0];
+  }
+  const auto offsets = dew::converter::make_lod_random_offsets();
+  std::vector<dew::converter::morton_to_lod_t<uint64_t, 1>> from_wide;
+  std::vector<dew::converter::morton_to_lod_t<uint64_t, 1>> from_narrow;
+  const auto count = point_count_t(uint32_t(wide.size()));
+  dew::converter::find_indices_to_quantize({}, wide.front(), dew_type_m192, dew_blob_t{wide.data(), uint32_t(wide.size() * sizeof(wide[0]))}, offset_in_subset_t(0), count, 5, offsets, from_wide);
+  dew::converter::find_indices_to_quantize({}, wide.front(), dew_type_m64, dew_blob_t{narrow.data(), uint32_t(narrow.size() * sizeof(narrow[0]))}, offset_in_subset_t(0), count, 5, offsets, from_narrow);
+  REQUIRE(from_wide.size() == wide.size());
+  REQUIRE(from_narrow.size() == wide.size());
+  for (size_t i = 0; i < wide.size(); i++)
+  {
+    CHECK(from_wide[i].morton.data[0] == (i << 40));
+    CHECK(from_narrow[i].morton.data[0] == (i << 40));
+  }
 }
