@@ -77,6 +77,10 @@ packed_file_backend_t::packed_file_backend_t(std::string file_name, vio::event_l
 
 packed_file_backend_t::~packed_file_backend_t()
 {
+  // Free space at the end is not in the free list, the file just ends sooner. Cut it off, now that nothing is
+  // being written. (The allocator is never short of what is committed, so this takes only what nothing is in.)
+  if (_file && _committed && !_residency)
+    (void)vio::truncate_file(**_file, int64_t(_blob_manager.get_file_size().data));
   _file.reset();
 }
 
@@ -793,7 +797,7 @@ vio::task_t<dew_error_t> packed_file_backend_t::write_index(checkpoint_t checkpo
   _tree_registry_location = checkpoint.tree_registry;
   _residency_location = residency_location;
 
-  (void)vio::fsync_file_sync(file);
+  _committed = vio::fsync_file_sync(file).has_value();
 
   if (_residency)
   {

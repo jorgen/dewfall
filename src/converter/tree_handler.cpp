@@ -449,6 +449,9 @@ void tree_handler_t::fail_pass(dew_error_t &&error)
   insert_deferred_points();
 }
 
+// Less than this is not worth a checkpoint of its own.
+static constexpr uint64_t k_release_before_lod = 1u << 20;
+
 void tree_handler_t::handle_generate_lod(morton::morton192_t &&max, bool &&extension)
 {
   _passes_started++;
@@ -482,7 +485,16 @@ void tree_handler_t::handle_generate_lod(morton::morton192_t &&max, bool &&exten
     const auto collapse_end = perf_stats_t::clock_t::now();
     _perf_stats.collapse_time_us.store(uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(collapse_end - _perf_stats.collapse_start).count()), std::memory_order_relaxed);
     _perf_stats.lod_start = collapse_end;
-    _tree_lod_generator.generate_lods(_tree_registry.root, max);
+    // What the collapse let go of is free only once a checkpoint has committed without it. Commit one now, so
+    // that the LOD nodes are written there: after the pass there is nothing more to write, and it would stay a
+    // hole in the file. An extension that is all or nothing commits only at its end.
+    if (_tree_collapse.released_bytes() < k_release_before_lod || (_pass_is_extension && _all_or_nothing.load(std::memory_order_acquire)))
+    {
+      _tree_lod_generator.generate_lods(_tree_registry.root, max);
+      return;
+    }
+    _after_checkpoint = [this, max] { _tree_lod_generator.generate_lods(_tree_registry.root, max); };
+    launch_serialize_chain();
   });
 }
 
@@ -697,6 +709,11 @@ void tree_handler_t::launch_serialize_chain()
     {
       self->_serialize_rerun = false;
       self->launch_serialize_chain();
+    }
+    else if (self->_after_checkpoint)
+    {
+      // Also when it failed: the space is not reused then, and the checkpoint of the pass tries again.
+      std::exchange(self->_after_checkpoint, {})();
     }
     const bool ended_a_pass = generated > self->_passes_over;
     self->_passes_over = std::max(self->_passes_over, generated);

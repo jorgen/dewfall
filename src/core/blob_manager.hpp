@@ -16,8 +16,9 @@
 ** along with this program.  If not, see <https://www.gnu.org/licenses/>.
 ************************************************************************/
 #include "error.hpp"
-#include <ankerl/unordered_dense.h>
 #include <fmt/format.h>
+#include <map>
+#include <memory>
 #include <vector>
 
 struct serialized_free_blob_manager_t
@@ -72,7 +73,9 @@ public:
 
 private:
   offset_t _next_offset;
-  ankerl::unordered_dense::map<page_t, std::vector<section_t>> _free_sections_by_page;
+  // In order: space is handed out from the front, a hole can go on into the next page, and the last page is the one that
+  // the file can end before.
+  std::map<page_t, std::vector<section_t>> _free_sections_by_page;
 
 public:
   free_blob_manager_t();

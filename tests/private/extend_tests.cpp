@@ -1103,7 +1103,11 @@ TEST_CASE("extend: the storage of replaced nodes is used for new ones")
   // And while it was committed, none of it was used: those bytes are what they were.
   uint32_t overwritten = 0;
   for (auto &[from, to] : obsolete)
-    overwritten += to > second.bytes.size() || memcmp(first.bytes.data() + from, second.bytes.data() + from, to - from) != 0;
+  {
+    // The file can end before it, once the commit is done.
+    const uint64_t there = std::min<uint64_t>(to, second.bytes.size());
+    overwritten += there > from && memcmp(first.bytes.data() + from, second.bytes.data() + from, there - from) != 0;
+  }
   CHECK(overwritten == 0);
 
   add(k_corner_again, same_session);
@@ -1234,6 +1238,26 @@ TEST_CASE("extend: adding to the same place does not grow the file by what is re
   CHECK(last.end < 3 * live);
   CHECK(slack.back() < 2 * *std::max_element(slack.begin(), slack.begin() + 4));
   CHECK(query(path) == points_of(all));
+  std::remove(path.c_str());
+}
+
+TEST_CASE("convert: the coarse nodes are written where the chunks of the input were")
+{
+  // Every chunk is replaced by the units of its leaves. If that space were free only after the last
+  // checkpoint, the file would be the size of both for good.
+  const std::string path = "convert_packed.dew";
+  std::vector<box_t> boxes;
+  for (int i = 0; i < 6; i++)
+    boxes.push_back(box_t{i * 6000, 0, 0, 220, 220, 6, 25, 1 + i});
+  convert(path, boxes);
+  snapshot_t done(path);
+  check(done);
+  const uint64_t live = bytes_in(done.live());
+  MESSAGE("in use ", live, " of ", done.end, ", free ", bytes_in(done.free));
+  REQUIRE(live > (4u << 20));
+  CHECK(done.end - live < live / 5); // a third of it without
+  CHECK(done.bytes.size() <= done.end);
+  CHECK(query(path) == points_of(boxes));
   std::remove(path.c_str());
 }
 

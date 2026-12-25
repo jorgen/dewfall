@@ -646,3 +646,33 @@ TEST_CASE("free_blob_manager: nothing is ever on top of anything else")
     CHECK(lost == 0);
   }
 }
+
+TEST_CASE("Space is handed out from the front, over many pages")
+{
+  constexpr uint32_t mib = 1u << 20;
+  free_blob_manager_t manager;
+  std::vector<free_blob_manager_t::offset_t> blobs;
+  for (int i = 0; i < 100; i++)
+    blobs.push_back(manager.register_blob({10 * mib}));
+  // Freed from the back, so that the pages are not made in their order.
+  for (int i : {90, 70, 50, 30, 10})
+    REQUIRE(manager.unregister_blob(blobs[size_t(i)], {10 * mib}));
+  for (int i : {10, 30, 50, 70, 90})
+    CHECK(manager.register_blob({10 * mib}).data == blobs[size_t(i)].data);
+}
+
+TEST_CASE("The end moves back over all the free space before it, over many pages")
+{
+  constexpr uint32_t mib = 1u << 20;
+  free_blob_manager_t manager;
+  std::vector<free_blob_manager_t::offset_t> blobs;
+  for (int i = 0; i < 100; i++)
+    blobs.push_back(manager.register_blob({10 * mib}));
+  REQUIRE(manager.unregister_blob(blobs[3], {10 * mib}));
+  for (int i = 98; i >= 40; i--)
+    REQUIRE(manager.unregister_blob(blobs[size_t(i)], {10 * mib}));
+  CHECK(manager.get_file_size().data == blobs[99].data + 10 * mib);
+  REQUIRE(manager.unregister_blob(blobs[99], {10 * mib}));
+  CHECK(manager.get_file_size().data == blobs[40].data);
+  CHECK(manager.get_pages_count() == 1);
+}

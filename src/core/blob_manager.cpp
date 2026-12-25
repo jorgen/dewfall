@@ -31,7 +31,7 @@ free_blob_manager_t::offset_t free_blob_manager_t::register_blob(blob_size_t siz
   page_t spillover_page = 0;
   for (auto page_it = _free_sections_by_page.begin(); page_it != _free_sections_by_page.end(); ++page_it)
   {
-    const page_t page_number = page_it->first; // a copy: erasing the page puts another in its place
+    const page_t page_number = page_it->first; // a copy: the page can be erased below
     auto &sections = page_it->second;
     uint64_t page_offset = uint64_t(page_number) * FREE_BLOB_MANAGER_PAGE_SIZE;
     if (spillover_page + 1 != page_number || (sections.size() && sections.front().offset.data != page_offset))
@@ -77,8 +77,7 @@ free_blob_manager_t::offset_t free_blob_manager_t::register_blob(blob_size_t siz
           // something reads the blob that was overwritten.
           //
           // Walk back by PAGE NUMBER rather than by iterator: the current page's entry may already
-          // have been erased just above, and erasing from an unordered_dense map invalidates
-          // iterators.
+          // have been erased just above.
           uint64_t remaining = spillover_from_last_page.data;
           page_t previous = page_number;
           while (remaining > 0 && previous > 0)

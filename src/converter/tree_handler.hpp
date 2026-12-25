@@ -229,6 +229,9 @@ private:
   // Serialize-chain guard (tree loop only): checkpoint triggers arriving mid-chain coalesce.
   bool _serialize_in_flight = false;
   bool _serialize_rerun = false;
+  // Run once no checkpoint is in flight or due: the LOD half of a pass, which waits for the one that frees
+  // what its collapse let go of.
+  std::function<void()> _after_checkpoint;
   // Passes, counted. Started and generated belong to the tree loop. A pass is over when its checkpoint
   // has committed or failed; until then points below its target wait in _deferred_points, because the
   // pass holds on to nodes by index and its checkpoint is to have only what the pass has seen.

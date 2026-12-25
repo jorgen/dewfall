@@ -61,6 +61,7 @@ static input_data_id_t next_collapsed_id(tree_registry_t &tree_registry)
 void tree_collapse_runner_t::collapse_for_pass(const morton::morton192_t &target, std::function<void()> on_done)
 {
   assert(_jobs.empty() && "one collapse pass at a time");
+  _released_bytes = 0;
   morton::morton192_t terminal;
   memset(&terminal, 0xFF, sizeof(terminal));
   const bool terminal_pass = !(target < terminal);
@@ -354,6 +355,11 @@ void tree_collapse_runner_t::handle_worker_done()
 
 void tree_collapse_runner_t::apply_results()
 {
+  const auto release = [this](tree_t &tree, std::vector<storage_location_t> &&locations) {
+    for (auto &location : locations)
+      _released_bytes += location.size;
+    tree.storage_map.restore_discarded(std::move(locations));
+  };
   for (auto &job : _jobs)
   {
     auto *tree = _tree_registry.get(job.tree_id);
@@ -389,7 +395,7 @@ void tree_collapse_runner_t::apply_results()
         if (input_data_id_is_collapsed_leaf(id))
         {
           _storage.note_blobs_freed(attrib_locations.first, attrib_locations.second, subset.count.data, false);
-          tree->storage_map.restore_discarded(std::move(attrib_locations.second));
+          release(*tree, std::move(attrib_locations.second));
         }
         continue;
       }
@@ -399,7 +405,7 @@ void tree_collapse_runner_t::apply_results()
         // The chunk's write was counted in the compression stats; it is dead now -- uncount it so a
         // fresh conversion doesn't report its source data twice (chunk + collapsed unit).
         _storage.note_blobs_freed(attrib_locations.first, attrib_locations.second, refs->second.point_count, false);
-        tree->storage_map.restore_discarded(std::move(attrib_locations.second));
+        release(*tree, std::move(attrib_locations.second));
         _tree_registry.chunk_tree_refs.erase(refs);
       }
     }

@@ -131,6 +131,7 @@ private:
   std::string _file_name;
   vio::event_loop_t &_event_loop;
   std::optional<vio::auto_close_file_t> _file;
+  bool _committed = false; // the last checkpoint of this session is on disk
   bool _file_exists = false;
   uint32_t _serialized_index_size = k_serialized_index_size;
   free_blob_manager_t _blob_manager;

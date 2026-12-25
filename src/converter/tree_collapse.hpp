@@ -81,6 +81,12 @@ public:
 
   void merge_worker(collapse_job_t &job); // pool thread
 
+  // The bytes the last pass let go of. They are free once a checkpoint has committed.
+  uint64_t released_bytes() const
+  {
+    return _released_bytes;
+  }
+
 private:
   void handle_worker_done();
   void apply_results();
@@ -96,6 +102,7 @@ private:
   std::vector<collapse_job_t> _jobs;
   std::atomic<uint32_t> _completed = 0;
   std::function<void()> _on_done;
+  uint64_t _released_bytes = 0;
 };
 
 } // namespace dew::converter
