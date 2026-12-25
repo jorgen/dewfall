@@ -124,6 +124,7 @@ int emit_draws(
     int viewport_height,
     double render_density_px,
     int min_cell_level,
+    int top_lod, // see frustum_tree_walker_t::m_top_lod
     uint32_t virtual_frame_index, // the frame the virtual trees were last walked in
     uint64_t &points_rendered);
 

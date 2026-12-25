@@ -581,6 +581,7 @@ int emit_draws(
     int viewport_height,
     double render_density_px,
     int min_cell_level,
+    int top_lod,
     uint32_t virtual_frame_index,
     uint64_t &points_rendered)
 {
@@ -594,8 +595,9 @@ int emit_draws(
 
   const shown_by_node_t shown_octants = find_shown_octants(render_list, fade_duration_ms, virtual_frame_index);
   const auto add_point_gap = [&](dew_draw_group_t &group, const render_node_t &node) {
+    const float part = node.walker_data.is_leaf ? 1.0f : coarse_dot_part(node.walker_data.lod, top_lod);
     const auto it = shown_octants.find(node_key(node.walker_data.node));
-    set_point_gap(group, drawn_gap(node.gap_in_steps, node.has_lod_order ? min_cell_level : 0, tree_config.scale, node.walker_data.aabb), render_density_px,
+    set_point_gap(group, part * drawn_gap(node.gap_in_steps, node.has_lod_order ? min_cell_level : 0, tree_config.scale, node.walker_data.aabb), render_density_px,
                   it == shown_octants.end() ? octants_shown_t{} : it->second, node.walker_data.aabb, to_glm(tree_config.offset) + to_glm(node.offset));
   };
 

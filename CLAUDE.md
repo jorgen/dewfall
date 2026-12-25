@@ -302,7 +302,7 @@ edge between two LODs does not show and what is still loading has no holes. The 
 taken from the node's level: a full leaf's level says how large it is, not how dense. Coarser nodes are drawn under the
 finer ones, so a node's dots grow only in the octants where no child is drawn (`octant_open`, which follows the child's
 fade); otherwise they would hide the detail. `gl_renderer::gap_fill` is the width of a dot in gaps, and 0 turns it off,
-as `point_depths` does.
+as `point_depths` does. The dots shrink over the six levels below the coarsest one (`coarse_dot_part`).
 
 ### OpenGL Example
 

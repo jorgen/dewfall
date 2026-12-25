@@ -21,6 +21,7 @@
 #include "frustum.hpp"
 #include "lod_quantize.hpp" // lod_meets_min_spacing
 #include "morton_tree_coordinate_transform.hpp"
+#include <bit>
 #include <atomic>
 #include <fmt/printf.h>
 
@@ -265,10 +266,42 @@ static void walk_tree(const tree_registry_t &tree_registry, attribute_index_map_
   }
 }
 
+// The first level, from the root, whose node has several children. The root can be a cell far larger than the data, and
+// down to there every node has the same points. The same for every view, as what depends on it must not change with one.
+static int find_top_lod(const tree_registry_t &tree_registry)
+{
+  const auto loaded = [&](tree_id_t id) -> const tree_t * {
+    const bool there = std::atomic_ref<uint8_t>(const_cast<uint8_t &>(tree_registry.tree_id_initialized[id.data])).load(std::memory_order_acquire) != 0;
+    return there ? tree_registry.get(id) : nullptr;
+  };
+  const tree_t *tree = loaded(tree_registry.root);
+  int level = 0;
+  size_t node = 0;
+  int lod = 0;
+  while (tree)
+  {
+    lod = morton::morton_tree_level_to_lod(tree->magnitude, level);
+    if (node >= tree->nodes[level].size() || std::popcount(tree->nodes[level][node]) != 1)
+      return lod;
+    const auto next = size_t(tree->skips[level][node]);
+    if (level < 4)
+    {
+      level++;
+      node = next;
+      continue;
+    }
+    tree = loaded(tree->sub_trees[next]);
+    level = 0;
+    node = 0;
+  }
+  return lod;
+}
+
 void walk_tree_direct(const tree_registry_t &tree_registry, attribute_index_map_t &attribute_index_map, frustum_tree_walker_t &walker)
 {
   auto root = tree_registry.root;
   walk_tree(tree_registry, attribute_index_map, root, walker);
+  walker.m_top_lod = find_top_lod(tree_registry);
   // Capture the count here, while the vector is still ours: the caller moves it into
   // request_trees_async. An unresident tree is pushed again on every frame it is missing, so this is a
   // live "the walk is waiting on N sub-trees" signal, not a one-shot request count.

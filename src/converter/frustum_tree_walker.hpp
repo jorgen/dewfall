@@ -179,6 +179,7 @@ public:
   // reading .size() after the walk reports 0 no matter how many trees the walk was waiting for -- which
   // is what the walker_trees_to_load frame timing, and the public getter over it, used to report.
   size_t m_trees_requested = 0;
+  int m_top_lod = 0; // the coarsest level of the whole dataset that has more than one node below it
   node_set_t m_previously_subdivided;
   bool m_debug = false;
 };

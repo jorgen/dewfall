@@ -67,6 +67,16 @@ inline float drawn_gap(double gap_in_steps, int min_cell_level, double tree_scal
   return float(std::min(gap_in_steps * tree_scale, std::max({size.x, size.y, size.z}) * largest_part));
 }
 
+// How much of its gap a coarse node's dots are drawn by. A dot of the coarsest levels is one point of a whole block of
+// houses, and dots that overlap well there only show more of the noise in that. So they shrink towards the coarsest, over the
+// last few levels. The points of a coarse node are spread evenly, one to a cell, and leave few holes for it.
+inline float coarse_dot_part(int lod, int top_lod)
+{
+  constexpr float at_top = 0.7f;
+  constexpr float levels = 6.0f;
+  return std::min(1.0f, at_top + (1.0f - at_top) * float(std::max(top_lod - lod, 0)) / levels);
+}
+
 // Which octant of `parent` the box `child` is in: bit 0 for the upper half in x, bit 1 in y, bit 2 in z, which is also
 // how the vertex shader numbers them.
 inline size_t octant_of(const node_aabb_t &parent, const node_aabb_t &child)

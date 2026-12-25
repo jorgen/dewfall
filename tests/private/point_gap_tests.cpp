@@ -85,6 +85,18 @@ TEST_CASE("point gap: too few points have no gap, and those of a nearly empty no
   CHECK(drawn_gap(3.0, 8, 0.001, node) == doctest::Approx(0.256));
 }
 
+TEST_CASE("point gap: the dots shrink towards the root, and by no more than a step a level")
+{
+  CHECK(coarse_dot_part(20, 20) == doctest::Approx(0.7f));
+  for (int lod = 20; lod > 0; lod--)
+  {
+    CAPTURE(lod);
+    CHECK(coarse_dot_part(lod - 1, 20) >= coarse_dot_part(lod, 20));
+    CHECK(coarse_dot_part(lod - 1, 20) - coarse_dot_part(lod, 20) <= 0.051f);
+  }
+  CHECK(coarse_dot_part(14, 20) == 1.0f);
+}
+
 TEST_CASE("point gap: only the octants without a finer node are open")
 {
   const node_aabb_t node = box(100, 200, 300, 8);

@@ -600,7 +600,7 @@ void dew_converter_data_source_t::add_to_frame(dew_frame_camera_t *c_camera, dew
 
   // Phase 5: Emit draws
   uint64_t pts_rendered = 0;
-  frame_timings.nodes_drawn = emit_draws(render_list, callbacks, camera, tree_config, to_render, fade_duration_ms, frame_viewport_height, frame_render_density_px, lod_params.min_cell_level, virtual_frame_counter, pts_rendered);
+  frame_timings.nodes_drawn = emit_draws(render_list, callbacks, camera, tree_config, to_render, fade_duration_ms, frame_viewport_height, frame_render_density_px, lod_params.min_cell_level, walker.m_top_lod, virtual_frame_counter, pts_rendered);
   if (enable_virtual_subtrees)
   {
     int vdrawn = emit_virtual_draws(render_list, callbacks, camera, tree_config, to_render, virtual_frame_counter, frame_viewport_height, frame_render_density_px, lod_params.min_cell_level, fade_duration_ms, pts_rendered);
