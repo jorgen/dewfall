@@ -156,8 +156,7 @@ static void walk_tree(const tree_registry_t &tree_registry, attribute_index_map_
       node_id_t node_id = {current_tree->id, uint16_t(current_depth_in_tree), node_name};
       auto &points_collection = current_tree->data[current_depth_in_tree][possible_nodes.skip];
       double tight_min[3], tight_max[3];
-      convert_morton_to_pos(tree_registry.tree_config.scale, tree_registry.tree_config.offset, points_collection.min, tight_min);
-      convert_morton_to_pos(tree_registry.tree_config.scale, tree_registry.tree_config.offset, points_collection.max, tight_max);
+      convert_morton_range_to_bounds(tree_registry.tree_config.scale, tree_registry.tree_config.offset, points_collection.min, points_collection.max, tight_min, tight_max);
       node_aabb_t tight_aabb = {glm::dvec3(tight_min[0], tight_min[1], tight_min[2]), glm::dvec3(tight_max[0], tight_max[1], tight_max[2])};
       for (auto &points : points_collection.data)
       {

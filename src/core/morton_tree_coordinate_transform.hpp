@@ -57,6 +57,15 @@ inline void convert_local_morton_to_world(const morton::morton_t<T, C> &local, c
   morton::morton_upcast(local, min, world);
 }
 
+// A box round every point whose code is from `first` to `last`: the smallest cell that has both. The two points
+// themselves are not corners of one -- on a slope the last is over the first, and may well be west of it.
+inline void convert_morton_range_to_bounds(const double scale, const double (&offset)[3], const morton::morton192_t &first, const morton::morton192_t &last, double (&min)[3], double (&max)[3])
+{
+  const auto mask = morton::morton_mask_create<uint64_t, 3>(first, last);
+  convert_morton_to_pos(scale, offset, morton::morton_and(first, morton::morton_negate(mask)), min);
+  convert_morton_to_pos(scale, offset, morton::morton_or(first, mask), max);
+}
+
 inline dew_type_t morton_type_from_lod(int lod)
 {
   int top_index = lod * 3 + 3;

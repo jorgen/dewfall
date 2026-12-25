@@ -54,8 +54,7 @@ aabb_t cell_from_morton(const tree_config_t &config, const morton::morton192_t &
 {
   double lo[3];
   double hi[3];
-  convert_morton_to_pos(config.scale, config.offset, min, lo);
-  convert_morton_to_pos(config.scale, config.offset, max, hi);
+  convert_morton_range_to_bounds(config.scale, config.offset, min, max, lo, hi);
   return aabb_t{{lo[0], lo[1], lo[2]}, {hi[0], hi[1], hi[2]}};
 }
 

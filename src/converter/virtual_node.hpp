@@ -48,7 +48,7 @@ struct virtual_node_t
   int level = 0;            // octree level of this virtual node (leaf_lod, leaf_lod-1, ... deeper as we split)
   morton::morton192_t octant_min = {}; // this octant's node_min (recursion origin + quantize node_min)
   node_aabb_t loose_aabb = {};  // geometric octant cube -> frustum + should_subdivide
-  node_aabb_t tight_aabb = {};  // actual points' bounds -> cached_distance (honest per-subnode distance)
+  node_aabb_t tight_aabb = {};  // the smallest cell round the points -> cached_distance (honest per-subnode distance)
 
   uint32_t last_selected_frame = 0;   // the frame counter when the walk last visited this node ("selected" ==
                                       //   last_selected_frame == frame_index; deferred-evicted after a TTL)

@@ -102,7 +102,7 @@ struct region_node_t
   offset_in_subset_t offset_in_subset{};
   point_count_t point_count{};
   aabb_t cell{{0, 0, 0}, {0, 0, 0}};   // the loose octree cube
-  aabb_t tight{{0, 0, 0}, {0, 0, 0}};  // the actual bounds of the points in it
+  aabb_t tight{{0, 0, 0}, {0, 0, 0}};  // the smallest cell that holds the points in it
   uint8_t child_mask = 0;
   bool is_leaf = false;
   bool is_lod = false;

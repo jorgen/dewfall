@@ -264,7 +264,7 @@ io_upload_stats_t process_io_and_upload(
   for (int i = 0; i < int(render_list.size()); i++)
   {
     auto &node = *render_list[i];
-    // Distance to the NEAREST point of the node's TIGHT (actual-points) AABB. With per-point LOD in the shader
+    // Distance to the NEAREST point of the node's TIGHT AABB (the smallest cell round its points). With per-point LOD in the shader
     // this is no longer the visible-density lever -- it only (a) bounds how many points we submit
     // (draw_size = prefix down to the finest level any part of the node needs) and (b) prioritizes IO
     // closest-first. Nearest guarantees the fine near points are submitted; the shader culls the far ones.

@@ -1122,6 +1122,116 @@ TEST_CASE("access: the points of a small leaf are in the same place at every lev
   std::remove(path);
 }
 
+// Ground that slopes. The first code of a node is low and the last one high, and on a slope the high points may be
+// west of the low ones: those two are then no corners of a box round the node's points.
+namespace
+{
+constexpr int32_t k_slope_side = 160;
+constexpr uint32_t k_slope_total = uint32_t(k_slope_side * k_slope_side);
+uint32_t g_slope_emitted = 0;
+int g_slope_way = 0;
+
+std::array<int32_t, 3> slope_point(uint32_t index)
+{
+  const auto x = int32_t(index % uint32_t(k_slope_side));
+  const auto y = int32_t(index / uint32_t(k_slope_side));
+  const int32_t along = g_slope_way & 1 ? k_slope_side - 1 - x : x;
+  const int32_t across = g_slope_way & 2 ? k_slope_side - 1 - y : y;
+  return {x, y, along + across / 2};
+}
+} // namespace
+
+TEST_CASE("access: a box on a slope has all of its points, whichever way it slopes")
+{
+  for (g_slope_way = 0; g_slope_way < 4; g_slope_way++)
+  {
+    CAPTURE(g_slope_way);
+    const char *path = "access_slope_test.dew";
+    std::remove(path);
+    dew_error_t *error = nullptr;
+    auto *converter = dew_converter_create(path, strlen(path), dew_open_file_semantics_truncate, &error);
+    REQUIRE(converter);
+    dew_converter_file_convert_callbacks_t callbacks{};
+    callbacks.pre_init = [](const char *, size_t, dew_error_t **) {
+      dew_converter_file_pre_init_info_t info{};
+      info.approximate_point_count = k_slope_total;
+      info.found_point_count = 1;
+      info.approximate_point_size_bytes = 12;
+      info.scale[0] = info.scale[1] = info.scale[2] = 1.0;
+      info.found_scale = 1;
+      return info;
+    };
+    callbacks.init = [](const char *, size_t, dew_converter_header_t *header, dew_attributes_t *attributes, void **, dew_error_t **) {
+      header->point_count = k_slope_total;
+      for (int i = 0; i < 3; i++)
+      {
+        header->offset[i] = 0.0;
+        header->scale[i] = 1.0;
+        header->min[i] = 0.0;
+        header->max[i] = double(k_slope_side * 2);
+      }
+      dew_attributes_add_attribute(attributes, DEW_ATTRIBUTE_XYZ, uint32_t(strlen(DEW_ATTRIBUTE_XYZ)), dew_type_i32, dew_components_3);
+      g_slope_emitted = 0;
+    };
+    callbacks.convert_data = [](void *, const dew_converter_header_t *, const dew_attribute_t *, uint32_t, uint32_t max_points, dew_blob_t *buffers, uint32_t, uint32_t *points_read, uint8_t *done, dew_error_t **) {
+      const uint32_t n = std::min(k_slope_total - g_slope_emitted, max_points);
+      for (uint32_t i = 0; i < n; i++)
+      {
+        const auto xyz = slope_point(g_slope_emitted + i);
+        memcpy(static_cast<int32_t *>(buffers[0].data) + size_t(i) * 3, xyz.data(), sizeof(xyz));
+      }
+      g_slope_emitted += n;
+      *points_read = n;
+      *done = g_slope_emitted >= k_slope_total ? 1 : 0;
+    };
+    dew_converter_set_file_converter_callbacks(converter, callbacks);
+    dew_converter_set_node_point_limit(converter, 300);
+    dew_converter_str_buffer name{"slope", 5};
+    dew_converter_add_data_file(converter, &name, 1);
+    dew_converter_wait_idle(converter);
+    REQUIRE(dew_converter_status(converter) == dew_conversion_status_completed);
+    dew_converter_destroy(converter);
+
+    dataset_handle_t dataset(path);
+    REQUIRE(dataset.handle != nullptr);
+    REQUIRE(dew_dataset_state(dataset.handle) == dew_dataset_ready);
+    uint64_t lacking = 0;
+    uint64_t outside = 0;
+    for (int32_t y = 0; y < k_slope_side; y += 13)
+    {
+      for (int32_t x = 0; x < k_slope_side; x += 13)
+      {
+        dew_region_request_t spec{};
+        spec.aabb_min[0] = x - 0.25;
+        spec.aabb_min[1] = y - 0.25;
+        spec.aabb_min[2] = -1.0;
+        spec.aabb_max[0] = x + 9.25;
+        spec.aabb_max[1] = y + 9.25;
+        spec.aabb_max[2] = double(k_slope_side * 2);
+        spec.lod_mode = dew_lod_full;
+        spec.position_format = dew_position_r64_absolute;
+        spec.clip_mode = dew_clip_point;
+        auto *request = dew_dataset_request_region(dataset.handle, &spec, &error);
+        REQUIRE(request != nullptr);
+        REQUIRE(dew_request_wait(request, -1) == dew_request_completed);
+        dew_request_result_t result{};
+        REQUIRE(dew_request_get_result(request, &result) == 1);
+        const auto *positions = static_cast<const double *>(result.buffers[0].data);
+        uint64_t inside = 0;
+        for (uint64_t i = 0; i < result.point_count; i++)
+          inside += positions[i * 3] > spec.aabb_min[0] && positions[i * 3] < spec.aabb_max[0] && positions[i * 3 + 1] > spec.aabb_min[1] && positions[i * 3 + 1] < spec.aabb_max[1];
+        const auto expected = uint64_t(std::min(10, k_slope_side - x)) * uint64_t(std::min(10, k_slope_side - y));
+        lacking += expected - std::min(inside, expected);
+        outside += result.point_count - inside;
+        dew_request_release(request);
+      }
+    }
+    CHECK(lacking == 0);
+    CHECK(outside == 0);
+    std::remove(path);
+  }
+}
+
 TEST_CASE("convert: a dropped attribute is not stored, and those round it keep their values")
 {
   // The dropped one is in the middle and wider than its neighbour, so a buffer that ended up under

@@ -20,7 +20,7 @@
 #include "frustum_tree_walker.hpp"             // make_aabb_from_child_index
 #include "lod_quantize.hpp"                     // find_indices_to_quantize, morton_to_lod_t
 #include "morton.hpp"
-#include "morton_tree_coordinate_transform.hpp" // convert_morton_to_pos
+#include "morton_tree_coordinate_transform.hpp" // convert_morton_range_to_bounds
 #include "point_buffer_render_helper.hpp"       // convert_points_to_vertex_data, dyn_points_draw_buffer_t
 #include "point_buffer_splitter.hpp"            // for_each_octant_range
 #include "renderer.hpp"                         // dew_to_render_add_render_group
@@ -95,8 +95,7 @@ static void split_octants_typed(virtual_node_t &node, const resident_source_t &s
                                child->octant_min = node.octant_min;
                                morton::morton_set_child_mask(node.level, uint8_t(i), child->octant_min);
                                double mn[3], mx[3];
-                               convert_morton_to_pos(tree_config.scale, tree_config.offset, global_first, mn);
-                               convert_morton_to_pos(tree_config.scale, tree_config.offset, global_last, mx);
+                               convert_morton_range_to_bounds(tree_config.scale, tree_config.offset, global_first, global_last, mn, mx);
                                child->tight_aabb = {glm::dvec3(mn[0], mn[1], mn[2]), glm::dvec3(mx[0], mx[1], mx[2])};
                                child->loose_aabb = make_aabb_from_child_index(node.loose_aabb, i);
                                child->draw_type = node.draw_type;
