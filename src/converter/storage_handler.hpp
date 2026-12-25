@@ -256,9 +256,12 @@ struct read_only_points_t
     if (error.code != 0)
       return;
     deserialize_points(read_request->buffer_info, header, data, error);
-    const auto point_size = uint64_t(size_for_format(header.point_format.type, header.point_format.components));
-    if (error.code == 0 && (header.point_count * point_size > data.size || (subset.count.data != 0 && uint64_t(subset.offset.data) + subset.count.data > header.point_count)))
-      error = {1, "it has fewer points than it should"};
+    if (error.code == 0)
+    {
+      const auto point_size = uint64_t(size_for_format(header.point_format.type, header.point_format.components));
+      if (header.point_count * point_size > data.size || (subset.count.data != 0 && uint64_t(subset.offset.data) + subset.count.data > header.point_count))
+        error = {1, "it has fewer points than it should"};
+    }
     if (error.code != 0)
       error = storage_handler.reader().report_damaged(location, std::move(error));
   }

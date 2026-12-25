@@ -386,6 +386,13 @@ TEST_CASE("reparent non-zero child position")
     REQUIRE(tree.magnitude == 1);
   }
 }
+// The pass is told as done just before its last job is: what is on the stack cannot go until that is too.
+static void let_go(dew::converter::work_window_t &work_window)
+{
+  work_window.close();
+  REQUIRE(work_window.wait_written(std::chrono::seconds(10)));
+}
+
 TEST_CASE("lod generation updates subset count and offset")
 {
   tree_test_infrastructure test_util(256);
@@ -426,6 +433,7 @@ TEST_CASE("lod generation updates subset count and offset")
     std::unique_lock<std::mutex> lock(lod_mutex);
     REQUIRE(lod_cv.wait_for(lock, std::chrono::seconds(10), [&] { return lod_complete; }));
   }
+  let_go(work_window);
 
   auto &tree = *test_util.tree_registry.get(root_id);
   auto &root_collection = tree.data[0][0];
@@ -483,6 +491,7 @@ TEST_CASE("lod generation on magnitude 0 tree does not trigger negative shift")
     std::unique_lock<std::mutex> lock(lod_mutex);
     REQUIRE(lod_cv.wait_for(lock, std::chrono::seconds(10), [&] { return lod_complete; }));
   }
+  let_go(work_window);
 
   auto &tree = *test_util.tree_registry.get(root_id);
   auto &root_collection = tree.data[0][0];
@@ -722,6 +731,7 @@ TEST_CASE("LOD with restricted morton boundary skips nodes outside range" * doct
     std::unique_lock<std::mutex> lock(lod_mutex);
     REQUIRE(lod_cv.wait_for(lock, std::chrono::seconds(10), [&] { return lod_complete; }));
   }
+  let_go(work_window);
 
   auto &tree = *test_util.tree_registry.get(root_id);
   auto &root_collection = tree.data[0][0];
@@ -770,6 +780,7 @@ TEST_CASE("Two-pass incremental LOD matches single-pass" * doctest::test_suite("
       std::unique_lock<std::mutex> lock(lod_mutex);
       REQUIRE(lod_cv.wait_for(lock, std::chrono::seconds(10), [&] { return lod_complete; }));
     }
+    let_go(work_window);
 
     auto &tree = *test_util.tree_registry.get(single_root_id);
     single_root_point_count = tree.data[0][0].point_count;
@@ -820,6 +831,7 @@ TEST_CASE("Two-pass incremental LOD matches single-pass" * doctest::test_suite("
       std::unique_lock<std::mutex> lock(lod_mutex);
       REQUIRE(lod_cv.wait_for(lock, std::chrono::seconds(10), [&] { return lod_complete; }));
     }
+    let_go(work_window);
 
     auto &tree = *test_util.tree_registry.get(root_id);
     auto &root_collection = tree.data[0][0];

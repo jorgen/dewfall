@@ -129,7 +129,7 @@ private:
   // Atomic because both are public observations and a renderer reads them off its own thread.
   std::atomic<uint32_t> _in_flight{0};
   std::atomic<uint32_t> _loads_started{0};
-  bool _shutting_down = false;
+  std::atomic<bool> _shutting_down{false};
 };
 
 } // namespace dew::core
