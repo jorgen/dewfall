@@ -84,12 +84,20 @@ public:
     color_1 = 0,
     color_3 = 1
   };
+  struct gap_uniforms_t
+  {
+    GLint gap_fill = -1;
+    GLint point_gap = -1;
+    GLint lod_density_px = -1;
+    GLint octant_center = -1;
+    GLint octant_open = -1;
+  };
 
   gl_dyn_points_handler();
   ~gl_dyn_points_handler();
   void initialize() override;
-  void draw(dew_draw_group_t &group, color_components_t color_components, float point_scale);
-  void draw_crossfade(dew_draw_group_t &group, float point_scale);
+  void draw(dew_draw_group_t &group, color_components_t color_components, float point_scale, float gap_fill);
+  void draw_crossfade(dew_draw_group_t &group, float point_scale, float gap_fill);
 
   bool is_initialized;
 
@@ -104,6 +112,7 @@ public:
     GLint uniform_point_scale = 0;
     GLint uniform_lod_px_scale = 0;
     GLint uniform_lod_density_scale = 0;
+    gap_uniforms_t gap;
   } gl_handles[2];
 
   struct
@@ -119,6 +128,7 @@ public:
     GLint uniform_params = 0;
     GLint uniform_lod_px_scale = 0;
     GLint uniform_lod_density_scale = 0;
+    gap_uniforms_t gap;
   } crossfade_handle;
 };
 
@@ -264,7 +274,8 @@ public:
   std::vector<double> point_depths(int x, int y, int width, int height, int viewport_width, int viewport_height, float point_size);
 
   float point_world_size = 0.05f;
-  float lod_scale_base = 1.1f;
+  // Dots cover the gaps between the points shown, and are this many gaps wide. 0: every point is point_world_size.
+  float gap_fill = 1.5f;
   // Pixels at the viewport's left edge that the application draws its own controls over. The scene
   // still fills them; what is pinned to that edge, the axis gizmo, moves clear of them.
   int inset_left = 0;

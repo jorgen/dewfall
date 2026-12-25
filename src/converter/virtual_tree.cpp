@@ -23,6 +23,7 @@
 #include "morton_tree_coordinate_transform.hpp" // convert_morton_range_to_bounds
 #include "point_buffer_render_helper.hpp"       // convert_points_to_vertex_data, dyn_points_draw_buffer_t
 #include "point_buffer_splitter.hpp"            // for_each_octant_range
+#include "point_gap.hpp"
 #include "renderer.hpp"                         // dew_to_render_add_render_group
 
 #include <data_source.hpp> // render::frame_camera_cpp_t
@@ -216,6 +217,7 @@ static void materialize_typed(virtual_node_t &node, const resident_source_t &src
   }
   node.prefix_count = prefix_count;
   node.draw_count = n;
+  node.gap_in_steps = measured_gap(prefix_count, n);
 }
 
 void materialize_virtual_node(virtual_node_t &node, const resident_source_t &src, const std::vector<float> &lod_random_offsets)
@@ -494,6 +496,13 @@ void process_virtual_trees(render_list_t &render_list, virtual_frame_t &f)
   }
 }
 
+float virtual_node_shown(const virtual_node_t &node, float fade_duration_ms, uint32_t frame_index)
+{
+  if (node.last_selected_frame != frame_index || node.gpu_state != render_node_gpu_state::uploaded || node.draw_count == 0)
+    return 0.0f;
+  return node.fade_state == render_node_fade_state::fade_in ? std::clamp(node.fade_ms / fade_duration_ms, 0.0f, 1.0f) : 1.0f;
+}
+
 struct virtual_emit_ctx_t
 {
   render::callback_manager_t *callbacks;
@@ -521,6 +530,12 @@ static void emit_virtual_node(virtual_node_t &v, const resident_source_t &src, c
     // thins promoted regions too, instead of the old lod_density_scale=0 keep-all).
     const uint32_t draw_size = lod_draw_size_from_prefix(v.prefix_count, v.draw_count, v.cached_distance, e.camera->projection[1][1], e.viewport_height, e.tree_config->scale, e.render_density_px, e.min_cell_level);
 
+    octants_shown_t shown = {};
+    for (auto &c : v.children)
+      if (c)
+        shown[octant_of(v.loose_aabb, c->loose_aabb)] = virtual_node_shown(*c, e.fade_duration_ms, e.frame_index);
+    const float gap = drawn_gap(v.gap_in_steps, e.min_cell_level, e.tree_config->scale, v.loose_aabb);
+
     v.draw_list[0] = {dew_dyn_points_bm_vertex, v.gpu_buffers[0].user_ptr};
     v.draw_list[1] = {dew_dyn_points_bm_color, v.gpu_buffers[1].user_ptr};
     v.draw_list[2] = {dew_dyn_points_bm_camera, v.gpu_buffers[2].user_ptr};
@@ -541,13 +556,15 @@ static void emit_virtual_node(virtual_node_t &v, const resident_source_t &src, c
       v.draw_list[3] = {dew_dyn_points_bm_old_color, v.gpu_buffers[1].user_ptr};
       v.draw_list[4] = {dew_dyn_points_bm_params, v.params_buffer.user_ptr};
       v.draw_list[5] = {dew_dyn_points_bm_replevel, v.gpu_buffers[3].user_ptr};
-      dew_draw_group_t draw_group = {dew_dyn_points_crossfade, v.draw_list, 6, int(draw_size), v.level, e.lod_px_scale, e.lod_density_scale};
+      dew_draw_group_t draw_group = {dew_dyn_points_crossfade, v.draw_list, 6, int(draw_size), v.level, e.lod_px_scale, e.lod_density_scale, 0, 0, {}, {}};
+      set_point_gap(draw_group, gap, e.render_density_px, shown, v.loose_aabb, offset);
       dew_to_render_add_render_group(e.to_render, draw_group);
     }
     else
     {
       v.draw_list[3] = {dew_dyn_points_bm_replevel, v.gpu_buffers[3].user_ptr};
-      dew_draw_group_t draw_group = {v.draw_type, v.draw_list, 4, int(draw_size), v.level, e.lod_px_scale, e.lod_density_scale};
+      dew_draw_group_t draw_group = {v.draw_type, v.draw_list, 4, int(draw_size), v.level, e.lod_px_scale, e.lod_density_scale, 0, 0, {}, {}};
+      set_point_gap(draw_group, gap, e.render_density_px, shown, v.loose_aabb, offset);
       dew_to_render_add_render_group(e.to_render, draw_group);
     }
     points_rendered += draw_size;

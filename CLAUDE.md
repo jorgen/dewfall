@@ -297,6 +297,13 @@ and drawing only LOD nodes would not even it out; a fixed spacing does. It becom
 cells are no wider than that, so what is below is never loaded, and a leaf above it draws only the prefix of its
 coarse-to-fine order that has one point per such cell.
 
+**Point size** (`point_gap.hpp`): the dots of the finest node drawn at a place cover the gaps between its points, so the
+edge between two LODs does not show and what is still loading has no holes. The gap is measured from `prefix_count`, not
+taken from the node's level: a full leaf's level says how large it is, not how dense. Coarser nodes are drawn under the
+finer ones, so a node's dots grow only in the octants where no child is drawn (`octant_open`, which follows the child's
+fade); otherwise they would hide the detail. `gl_renderer::gap_fill` is the width of a dot in gaps, and 0 turns it off,
+as `point_depths` does.
+
 ### OpenGL Example
 
 `examples/renderer/` contains a full OpenGL implementation:

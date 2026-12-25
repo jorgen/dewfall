@@ -275,12 +275,12 @@ export function Controls({ renderer, connection }: { renderer: RendererState; co
           text={controls.pointSize.toFixed(4)}
         />
         <Slider
-          label="LOD scale base"
-          {...slide('lodScaleBase')}
-          min={CONTROL_RANGES.lodScaleBase[0]}
-          max={CONTROL_RANGES.lodScaleBase[1]}
+          label="Gap fill"
+          {...slide('gapFill')}
+          min={CONTROL_RANGES.gapFill[0]}
+          max={CONTROL_RANGES.gapFill[1]}
           step={0.05}
-          text={controls.lodScaleBase.toFixed(2)}
+          text={controls.gapFill.toFixed(2)}
         />
       </section>
 

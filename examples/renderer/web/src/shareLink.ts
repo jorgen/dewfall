@@ -46,7 +46,7 @@ export function viewLink(
   if (attribute) entries.push(['attribute', attribute]);
   entries.push(
     ['size', rounded(controls.pointSize, 6)],
-    ['lod', rounded(controls.lodScaleBase, 6)],
+    ['fill', rounded(controls.gapFill, 6)],
     ['threshold', rounded(controls.pixelErrorThreshold, 6)],
     ['density', rounded(controls.renderDensityPx, 6)],
   );
@@ -97,7 +97,7 @@ export function linkedView(params: URLSearchParams): { view: LinkedView; ignored
   set('skyFollowsPlane', read('sky', onOrOff));
   set('renderPoints', read('points', onOrOff));
   set('pointSize', read('size', within(CONTROL_RANGES.pointSize)));
-  set('lodScaleBase', read('lod', within(CONTROL_RANGES.lodScaleBase)));
+  set('gapFill', read('fill', within(CONTROL_RANGES.gapFill)));
   set('pixelErrorThreshold', read('threshold', within(CONTROL_RANGES.pixelErrorThreshold)));
   set('renderDensityPx', read('density', within(CONTROL_RANGES.renderDensityPx)));
   set('groundHeight', read('ground', within(CONTROL_RANGES.groundHeight)));

@@ -136,8 +136,8 @@ export interface Renderer {
   getPointsRendered(): number;
   /** Point splat world size. */
   setPointSize(v: number): void;
-  /** Level-of-detail scale base (higher = coarser LOD kept). */
-  setLodScaleBase(v: number): void;
+  /** How many gaps between the points shown a dot is wide, so that they cover them; 0 leaves the gaps. */
+  setGapFill(v: number): void;
   /** Octree refinement budget: smaller screen-space pixel error = more detail (+ more streaming). */
   setPixelErrorThreshold(v: number): void;
   /** Runtime per-node LOD: target on-screen spacing (px) between drawn points → uniform density. */

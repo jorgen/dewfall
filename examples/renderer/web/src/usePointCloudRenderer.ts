@@ -65,8 +65,8 @@ export interface ViewControls {
   renderPoints: boolean;
   /** Point splat world size. */
   pointSize: number;
-  /** Level-of-detail scale base (higher keeps coarser LOD). */
-  lodScaleBase: number;
+  /** How many gaps between the points shown a dot is wide, so that they cover them; 0 leaves the gaps. */
+  gapFill: number;
   /** Octree refinement budget: smaller = more detail (+ more streaming). */
   pixelErrorThreshold: number;
   /** Runtime per-node LOD: on-screen spacing (px) between drawn points → uniform density. Higher = sparser. */
@@ -91,7 +91,7 @@ export interface ViewControls {
   debugTransitions: boolean;
 }
 
-// Defaults match the C++ gl_renderer fields (point_world_size 0.05, lod_scale_base 1.1); the streaming
+// Defaults match the C++ gl_renderer fields (point_world_size 0.05, gap_fill 1.5); the streaming
 // and memory values come from the device profile (mobile gets small budgets, desktop the historical ones).
 export const DEFAULT_CONTROLS: ViewControls = {
   orbiting: true,
@@ -101,7 +101,7 @@ export const DEFAULT_CONTROLS: ViewControls = {
   groundHeight: 0,
   renderPoints: true,
   pointSize: 0.05,
-  lodScaleBase: 1.1,
+  gapFill: 1.5,
   pixelErrorThreshold: 0.65,
   renderDensityPx: 0.8,
   limitSpacing: false,
@@ -117,7 +117,7 @@ export const DEFAULT_CONTROLS: ViewControls = {
 
 export const CONTROL_RANGES = {
   pointSize: [0.0001, 1],
-  lodScaleBase: [1, 5],
+  gapFill: [0, 4],
   pixelErrorThreshold: [0.01, 3],
   renderDensityPx: [0.5, 6],
   groundHeight: [0, 1],
@@ -133,7 +133,7 @@ const APPLY: { [K in keyof ViewControls]: (r: Renderer, c: ViewControls) => void
   groundHeight: (r, c) => r.setGroundHeight(c.groundHeight),
   renderPoints: (r, c) => r.setRenderPoints(c.renderPoints),
   pointSize: (r, c) => r.setPointSize(c.pointSize),
-  lodScaleBase: (r, c) => r.setLodScaleBase(c.lodScaleBase),
+  gapFill: (r, c) => r.setGapFill(c.gapFill),
   pixelErrorThreshold: (r, c) => r.setPixelErrorThreshold(c.pixelErrorThreshold),
   renderDensityPx: (r, c) => r.setRenderDensityPx(c.renderDensityPx),
   limitSpacing: applySpacing,

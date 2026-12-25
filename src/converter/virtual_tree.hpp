@@ -93,6 +93,9 @@ void materialize_virtual_node(virtual_node_t &node, const resident_source_t &src
 // promoted leaf's own full-res monolith is never drawn; ancestors + the additive cut carry the region).
 void process_virtual_trees(render_list_t &render_list, virtual_frame_t &frame);
 
+// How much of a virtual node is on screen this frame: 0 none, 1 all, between while it fades in.
+float virtual_node_shown(const virtual_node_t &node, float fade_duration_ms, uint32_t frame_index);
+
 // Emit flat draw groups (lod_density_scale=0 -> the shader keeps all points) for selected+uploaded virtual
 // nodes, refreshing each node's camera uniform. Returns the number of virtual nodes drawn.
 int emit_virtual_draws(render_list_t &render_list, render::callback_manager_t &callbacks, const render::frame_camera_cpp_t &camera, const tree_config_t &tree_config, dew_to_render_t *to_render, uint32_t frame_index, int viewport_height, double render_density_px, int min_cell_level, float fade_duration_ms, uint64_t &points_rendered);

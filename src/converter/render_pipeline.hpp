@@ -124,6 +124,7 @@ int emit_draws(
     int viewport_height,
     double render_density_px,
     int min_cell_level,
+    uint32_t virtual_frame_index, // the frame the virtual trees were last walked in
     uint64_t &points_rendered);
 
 void destroy_render_node(

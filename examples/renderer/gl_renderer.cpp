@@ -280,6 +280,21 @@ gl_dyn_points_handler::~gl_dyn_points_handler()
     glDeleteVertexArrays(1, &crossfade_handle.vao);
 }
 
+static gl_dyn_points_handler::gap_uniforms_t find_gap_uniforms(GLuint program)
+{
+  return {glGetUniformLocation(program, "gap_fill"), glGetUniformLocation(program, "point_gap"), glGetUniformLocation(program, "lod_density_px"), glGetUniformLocation(program, "octant_center"),
+          glGetUniformLocation(program, "octant_open")};
+}
+
+static void set_gap_uniforms(const gl_dyn_points_handler::gap_uniforms_t &uniforms, const dew_draw_group_t &group, float gap_fill)
+{
+  glUniform1f(uniforms.gap_fill, gap_fill);
+  glUniform1f(uniforms.point_gap, group.point_gap);
+  glUniform1f(uniforms.lod_density_px, group.lod_density_px);
+  glUniform3fv(uniforms.octant_center, 1, group.octant_center);
+  glUniform4fv(uniforms.octant_open, 2, group.octant_open);
+}
+
 void gl_dyn_points_handler::initialize()
 {
   is_initialized = true;
@@ -299,6 +314,7 @@ void gl_dyn_points_handler::initialize()
     gl_handle.uniform_point_scale = glGetUniformLocation(gl_handle.program, "point_scale");
     gl_handle.uniform_lod_px_scale = glGetUniformLocation(gl_handle.program, "lod_px_scale");
     gl_handle.uniform_lod_density_scale = glGetUniformLocation(gl_handle.program, "lod_density_scale");
+    gl_handle.gap = find_gap_uniforms(gl_handle.program);
 
     glGenVertexArrays(1, &gl_handle.vao);
     glBindVertexArray(gl_handle.vao);
@@ -332,6 +348,7 @@ void gl_dyn_points_handler::initialize()
     crossfade_handle.uniform_params = glGetUniformLocation(crossfade_handle.program, "params");
     crossfade_handle.uniform_lod_px_scale = glGetUniformLocation(crossfade_handle.program, "lod_px_scale");
     crossfade_handle.uniform_lod_density_scale = glGetUniformLocation(crossfade_handle.program, "lod_density_scale");
+    crossfade_handle.gap = find_gap_uniforms(crossfade_handle.program);
 
     glGenVertexArrays(1, &crossfade_handle.vao);
     glBindVertexArray(crossfade_handle.vao);
@@ -351,7 +368,7 @@ void gl_dyn_points_handler::initialize()
   }
 }
 
-void gl_dyn_points_handler::draw(dew_draw_group_t &group, color_components_t color_components, float point_scale)
+void gl_dyn_points_handler::draw(dew_draw_group_t &group, color_components_t color_components, float point_scale, float gap_fill)
 {
   if (!is_initialized)
     initialize();
@@ -367,6 +384,7 @@ void gl_dyn_points_handler::draw(dew_draw_group_t &group, color_components_t col
   glUniform1f(gl_handle.uniform_point_scale, point_scale);
   glUniform1f(gl_handle.uniform_lod_px_scale, group.lod_px_scale);
   glUniform1f(gl_handle.uniform_lod_density_scale, group.lod_density_scale);
+  set_gap_uniforms(gl_handle.gap, group, gap_fill);
   for (int i = 0; i < group.buffers_size; i++)
   {
     auto &buffer = group.buffers[i];
@@ -410,7 +428,7 @@ void gl_dyn_points_handler::draw(dew_draw_group_t &group, color_components_t col
   glBindVertexArray(0);
 }
 
-void gl_dyn_points_handler::draw_crossfade(dew_draw_group_t &group, float point_scale)
+void gl_dyn_points_handler::draw_crossfade(dew_draw_group_t &group, float point_scale, float gap_fill)
 {
   if (!is_initialized)
     initialize();
@@ -425,6 +443,7 @@ void gl_dyn_points_handler::draw_crossfade(dew_draw_group_t &group, float point_
   glUniform1f(crossfade_handle.uniform_point_scale, point_scale);
   glUniform1f(crossfade_handle.uniform_lod_px_scale, group.lod_px_scale);
   glUniform1f(crossfade_handle.uniform_lod_density_scale, group.lod_density_scale);
+  set_gap_uniforms(crossfade_handle.gap, group, gap_fill);
   for (int i = 0; i < group.buffers_size; i++)
   {
     auto &buffer = group.buffers[i];
@@ -1283,16 +1302,12 @@ void gl_renderer::draw(clear clear, int viewport_width, int viewport_height)
       break;
     case dew_dyn_points_1:
     case dew_dyn_points_3: {
-      float lod_scale = std::pow(lod_scale_base, float(to_render.lod_level));
-      float point_scale = base_point_scale * lod_scale;
       auto color = to_render.draw_type == dew_dyn_points_1 ? gl_dyn_points_handler::color_1 : gl_dyn_points_handler::color_3;
-      dynpoints_handler.draw(to_render, color, point_scale);
+      dynpoints_handler.draw(to_render, color, base_point_scale, gap_fill);
       break;
     }
     case dew_dyn_points_crossfade: {
-      float lod_scale = std::pow(lod_scale_base, float(to_render.lod_level));
-      float point_scale = base_point_scale * lod_scale;
-      dynpoints_handler.draw_crossfade(to_render, point_scale);
+      dynpoints_handler.draw_crossfade(to_render, base_point_scale, gap_fill);
       break;
     }
     case dew_axis_gizmo_lines:
@@ -1335,14 +1350,14 @@ void gl_renderer::draw_plane(const double (&center)[3], const double (&up)[3], d
 std::vector<double> gl_renderer::point_depths(int x, int y, int width, int height, int viewport_width, int viewport_height, float point_size)
 {
   const float shown_size = std::exchange(point_world_size, point_size);
-  const float shown_base = std::exchange(lod_scale_base, 1.0f);
+  const float shown_fill = std::exchange(gap_fill, 0.0f);
   points_only = true;
   depth_reader.begin(viewport_width, viewport_height);
   draw(clear::depth, viewport_width, viewport_height);
   const std::vector<float> stored = depth_reader.end(x, y, width, height);
   points_only = false;
   point_world_size = shown_size;
-  lod_scale_base = shown_base;
+  gap_fill = shown_fill;
 
   double projection[16];
   dew_camera_get_perspective_matrix(camera, projection);

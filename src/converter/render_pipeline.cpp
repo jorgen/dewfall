@@ -20,6 +20,7 @@
 #include "data_source.hpp"
 #include "memory_budget.hpp" // estimate_node_cpu_bytes / estimate_node_gpu_bytes (byte-gated IO)
 #include "native_node_data_loader.hpp" // loaded_node_impl_data_t (salvage data_handler on promotion)
+#include "point_gap.hpp"
 #include "renderer.hpp"
 #include "virtual_tree.hpp" // destroy_virtual_subtree
 
@@ -229,6 +230,7 @@ static void convert_node_data(render_node_t &node, render::node_data_loader_t *n
     node.draw_type = node.loaded_data.draw_type;
     node.prefix_count = node.loaded_data.prefix_count; // survives loaded_data.release() after upload
     node.has_lod_order = node.loaded_data.has_lod_order;
+    node.gap_in_steps = node.has_lod_order ? measured_gap(node.prefix_count, node.point_count) : 0.0;
     node.gpu_memory_size = node.loaded_data.vertex_data_size + node.loaded_data.attribute_data_size
                           + node.loaded_data.rep_level_data_size
                           + sizeof(node.camera_view) + sizeof(node.params_data);
@@ -512,6 +514,63 @@ static uint32_t compute_lod_draw_size(const render_node_t &node, const render::f
   return lod_draw_size_from_prefix(node.prefix_count, node.point_count, node.cached_distance, camera.projection[1][1], viewport_height, tree_config.scale, render_density_px, min_cell_level);
 }
 
+// How much of a node is on screen: 0 none, 1 all, between while it fades. A leaf that a virtual tree draws in place of
+// is as much there as that tree's root is.
+static float node_shown(const render_node_t &node, float fade_duration_ms, uint32_t virtual_frame_index)
+{
+  if (node.draw_suppressed)
+    return node.virtual_root && node.fade_state != render_node_fade_state::fade_out ? virtual_node_shown(*node.virtual_root, fade_duration_ms, virtual_frame_index) : 0.0f;
+  if (node.gpu_state != render_node_gpu_state::uploaded || node.point_count == 0)
+    return 0.0f;
+  switch (node.fade_state)
+  {
+  case render_node_fade_state::steady: return 1.0f;
+  case render_node_fade_state::fade_in: return std::clamp(node.fade_ms / fade_duration_ms, 0.0f, 1.0f);
+  case render_node_fade_state::fade_out: return 1.0f - std::clamp(node.fade_ms / fade_duration_ms, 0.0f, 1.0f);
+  }
+  return 0.0f;
+}
+
+using shown_by_node_t = ankerl::unordered_dense::map<uint64_t, octants_shown_t>;
+
+static uint64_t node_key(const node_id_t &id)
+{
+  uint64_t key;
+  static_assert(sizeof(key) == sizeof(id));
+  std::memcpy(&key, &id, sizeof(key));
+  return key;
+}
+
+// What is drawn over each node that has children in the list. A node whose points are in several parts counts as there
+// when all of them are.
+static shown_by_node_t find_shown_octants(const render_list_t &render_list, float fade_duration_ms, uint32_t virtual_frame_index)
+{
+  ankerl::unordered_dense::map<uint64_t, const node_aabb_t *> boxes;
+  boxes.reserve(render_list.size());
+  for (auto &np : render_list)
+    boxes.emplace(node_key(np->walker_data.node), &np->walker_data.aabb);
+
+  constexpr float unseen = 2.0f;
+  shown_by_node_t shown;
+  for (auto &np : render_list)
+  {
+    const uint64_t parent = node_key(np->walker_data.parent);
+    auto box = boxes.find(parent);
+    if (box == boxes.end())
+      continue;
+    auto [it, is_new] = shown.try_emplace(parent);
+    if (is_new)
+      it->second.fill(unseen);
+    float &octant = it->second[octant_of(*box->second, np->walker_data.aabb)];
+    octant = std::min(octant, node_shown(*np, fade_duration_ms, virtual_frame_index));
+  }
+  for (auto &[parent, octants] : shown)
+    for (float &octant : octants)
+      if (octant == unseen)
+        octant = 0.0f;
+  return shown;
+}
+
 int emit_draws(
     render_list_t &render_list,
     render::callback_manager_t &callbacks,
@@ -522,6 +581,7 @@ int emit_draws(
     int viewport_height,
     double render_density_px,
     int min_cell_level,
+    uint32_t virtual_frame_index,
     uint64_t &points_rendered)
 {
   int nodes_drawn = 0;
@@ -531,6 +591,13 @@ int emit_draws(
   // grid level: cells = lod_density_scale * w / lod_px_scale; W = log2(cells); keep point iff rep_level >= W.
   const float lod_px_scale = float(camera.projection[1][1] * 0.5 * double(viewport_height));
   const float lod_density_scale = tree_config.scale > 0.0 ? float(render_density_px / tree_config.scale) : 0.0f;
+
+  const shown_by_node_t shown_octants = find_shown_octants(render_list, fade_duration_ms, virtual_frame_index);
+  const auto add_point_gap = [&](dew_draw_group_t &group, const render_node_t &node) {
+    const auto it = shown_octants.find(node_key(node.walker_data.node));
+    set_point_gap(group, drawn_gap(node.gap_in_steps, node.has_lod_order ? min_cell_level : 0, tree_config.scale, node.walker_data.aabb), render_density_px,
+                  it == shown_octants.end() ? octants_shown_t{} : it->second, node.walker_data.aabb, to_glm(tree_config.offset) + to_glm(node.offset));
+  };
 
   // Pass 1: steady opaque nodes
   for (auto &np : render_list)
@@ -560,7 +627,8 @@ int emit_draws(
     // Submit the prefix down to the finest level the nearest part of the node needs; the shader culls the rest
     // per point (near dense, far coarse). One opaque draw -- no per-node screen-door split.
     const uint32_t draw_size = compute_lod_draw_size(node, camera, tree_config, viewport_height, render_density_px, min_cell_level);
-    dew_draw_group_t draw_group = {node.draw_type, node.draw_list, 4, int(draw_size), node.walker_data.lod, lod_px_scale, lod_density_scale};
+    dew_draw_group_t draw_group = {node.draw_type, node.draw_list, 4, int(draw_size), node.walker_data.lod, lod_px_scale, lod_density_scale, 0, 0, {}, {}};
+    add_point_gap(draw_group, node);
     dew_to_render_add_render_group(to_render, draw_group);
 
     points_rendered += draw_size;
@@ -617,7 +685,8 @@ int emit_draws(
     // Node-level crossfade animates the whole node via its params alpha; same per-point LOD submit + shader
     // cull as the steady pass so density is consistent across the fade<->steady transition.
     const uint32_t draw_size = compute_lod_draw_size(node, camera, tree_config, viewport_height, render_density_px, min_cell_level);
-    dew_draw_group_t draw_group = {dew_dyn_points_crossfade, node.draw_list, 6, int(draw_size), node.walker_data.lod, lod_px_scale, lod_density_scale};
+    dew_draw_group_t draw_group = {dew_dyn_points_crossfade, node.draw_list, 6, int(draw_size), node.walker_data.lod, lod_px_scale, lod_density_scale, 0, 0, {}, {}};
+    add_point_gap(draw_group, node);
     dew_to_render_add_render_group(to_render, draw_group);
 
     points_rendered += draw_size;

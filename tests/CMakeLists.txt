@@ -28,6 +28,7 @@ add_executable(private_interface_unit_tests
         private/compressor_tests.cpp
         private/camera_arcball_tests.cpp
         private/plane_fit_tests.cpp
+        private/point_gap_tests.cpp
         private/memory_writer_tests.cpp
         private/memory_budget_tests.cpp
         private/access_snapshot_tests.cpp

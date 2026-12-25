@@ -66,7 +66,7 @@ The link adds these to the query above:
 | `eye`, `target`, `up` | three numbers each, in the dataset's units: where the camera is, the point it orbits (in FPS, a point straight ahead), and the normal of the plane it orbits in (in FPS, up on the screen) |
 | `plane`, `sky`, `points`, `virtual`, `boxes` | `1` or `0`: Camera plane, Sky follows the plane, Render points, Virtual subnodes, Show bounding boxes |
 | `attribute` | the attribute that colors the points |
-| `size`, `lod`, `threshold`, `density` | Point world size, LOD scale base, Screen fraction threshold, Render density |
+| `size`, `fill`, `threshold`, `density` | Point world size, Gap fill, Screen fraction threshold, Render density |
 | `spacing` | Least spacing; Limit point spacing is on when it is there |
 | `ground` | Ground height, from 0 (below all of the data) to 1 (above all of it); 0 when it is not there |
 

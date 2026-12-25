@@ -66,6 +66,7 @@ struct render_node_t
   // draw count for render grid width k-1. Copied from loaded_data at convert time (survives the release()).
   std::array<uint32_t, 64> prefix_count = {};
   bool has_lod_order = false;
+  double gap_in_steps = 0.0; // measured_gap() of prefix_count
 
   // Virtual-subnode anchor. When this node is a spanning leaf promoted to a virtual source, `resident` keeps
   // its morton data in memory and `virtual_root` is the cached virtual octree grown from it (owning its own

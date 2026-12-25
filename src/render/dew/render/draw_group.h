@@ -61,6 +61,14 @@ struct dew_draw_group_t
   //   lod_density_scale = render_density_px / tree_config.scale
   float lod_px_scale;
   float lod_density_scale;
+  // What a dyn_points point's size on screen goes by, besides the size asked for (0 elsewhere). In an octant of the
+  // node where no finer node is drawn, its dots have to cover the gaps between its points:
+  //   size = max(asked for, octant_open * k * max(point_gap * lod_px_scale / w, lod_density_px)), k about 1.5
+  // An octant is bit 0 for x, bit 1 for y and bit 2 for z being above octant_center.
+  float point_gap;         // between the node's points, in the dataset's units
+  float lod_density_px;    // render_density_px: between points the per-point LOD has thinned, in pixels
+  float octant_center[3];  // the node's middle, in the coordinates of the vertices
+  float octant_open[8];    // 1: no finer node is drawn there, 0: one is, between: one is fading
 };
 
 #ifdef __cplusplus

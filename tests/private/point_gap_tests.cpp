@@ -1,0 +1,106 @@
+/************************************************************************
+** dewfall - point cloud management software.
+** Copyright (C) 2024  Jørgen Lind
+**
+** This program is free software: you can redistribute it and/or modify
+** it under the terms of the GNU Affero General Public License as published by
+** the Free Software Foundation, either version 3 of the License, or
+** (at your option) any later version.
+**
+** This program is distributed in the hope that it will be useful,
+** but WITHOUT ANY WARRANTY; without even the implied warranty of
+** MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+** GNU Affero General Public License for more details.
+**
+** You should have received a copy of the GNU Affero General Public License
+** along with this program.  If not, see <https://www.gnu.org/licenses/>.
+************************************************************************/
+#include <doctest/doctest.h>
+
+#include "resident_source.hpp" // the LOD order, with what it needs
+
+#include "point_gap.hpp"
+
+#include <algorithm>
+#include <random>
+#include <vector>
+
+namespace
+{
+using namespace dew;
+using namespace dew::converter;
+using namespace dew::core;
+
+// The gap measured for points on a tilted plane `size` steps across, one in each square of `spacing` steps.
+double gap_of_plane(uint32_t size, uint32_t spacing, uint32_t seed)
+{
+  std::mt19937 random(seed);
+  std::vector<morton::morton192_t> codes;
+  for (uint32_t y = 0; y < size; y += spacing)
+    for (uint32_t x = 0; x < size; x += spacing)
+    {
+      const uint32_t at[3] = {x + random() % spacing, y + random() % spacing, 0};
+      const uint64_t position[3] = {at[0], at[1], (at[0] + at[1]) / 4};
+      codes.emplace_back();
+      morton::encode(position, codes.back());
+    }
+  std::sort(codes.begin(), codes.end());
+  std::array<uint32_t, 64> prefix_count;
+  std::vector<uint32_t> perm;
+  std::vector<uint8_t> rep_level;
+  build_lod_order_from_mortons(codes.data(), uint32_t(codes.size()), prefix_count, perm, rep_level);
+  return measured_gap(prefix_count, uint32_t(codes.size()));
+}
+
+node_aabb_t box(double x, double y, double z, double size)
+{
+  return {glm::dvec3(x, y, z), glm::dvec3(x + size, y + size, z + size)};
+}
+} // namespace
+
+TEST_CASE("point gap: the gap measured is the spacing of the points, however large the node is")
+{
+  for (const uint32_t spacing : {8u, 12u, 16u, 24u, 40u, 64u})
+    for (const uint32_t across : {40u, 100u, 200u})
+    {
+      CAPTURE(spacing);
+      CAPTURE(across);
+      const double gap = gap_of_plane(spacing * across, spacing, spacing + across);
+      CHECK(gap > spacing * 0.75);
+      CHECK(gap < spacing * 1.35);
+    }
+}
+
+TEST_CASE("point gap: too few points have no gap, and those of a nearly empty node are not drawn huge")
+{
+  std::array<uint32_t, 64> prefix_count = {};
+  CHECK(measured_gap(prefix_count, 0) == 0.0);
+  prefix_count.fill(1);
+  CHECK(measured_gap(prefix_count, 1) == 0.0);
+
+  const node_aabb_t node = box(0, 0, 0, 64.0);
+  CHECK(drawn_gap(100.0, 0, 0.01, node) == doctest::Approx(1.0));
+  CHECK(drawn_gap(100000.0, 0, 0.01, node) == doctest::Approx(2.0));
+  // The least spacing asked for thins the points to one in a cell of 2^8 steps.
+  CHECK(drawn_gap(3.0, 8, 0.001, node) == doctest::Approx(0.256));
+}
+
+TEST_CASE("point gap: only the octants without a finer node are open")
+{
+  const node_aabb_t node = box(100, 200, 300, 8);
+  octants_shown_t shown = {};
+  shown[octant_of(node, box(104, 200, 300, 4))] = 1.0f;
+  shown[octant_of(node, box(100, 204, 304, 4))] = 0.25f;
+
+  dew_draw_group_t group = {};
+  set_point_gap(group, 0.5f, 0.8, shown, node, glm::dvec3(100, 200, 300));
+  CHECK(group.point_gap == 0.5f);
+  CHECK(group.lod_density_px == 0.8f);
+  for (const float center : group.octant_center)
+    CHECK(center == 4.0f);
+  for (int octant = 0; octant < 8; octant++)
+  {
+    CAPTURE(octant);
+    CHECK(group.octant_open[octant] == (octant == 1 ? 0.0f : octant == 6 ? 0.75f : 1.0f));
+  }
+}

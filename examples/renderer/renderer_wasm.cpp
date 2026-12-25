@@ -199,10 +199,10 @@ public:
       _gl->point_world_size = v;
     mark_dirty();
   }
-  void setLodScaleBase(float v)
+  void setGapFill(float v)
   {
     if (_gl)
-      _gl->lod_scale_base = v;
+      _gl->gap_fill = v;
     mark_dirty();
   }
 
@@ -693,7 +693,7 @@ EMSCRIPTEN_BINDINGS(dew_render)
     .function("getAabb", &renderer_wasm_t::getAabb)
     .function("getPointsRendered", &renderer_wasm_t::getPointsRendered)
     .function("setPointSize", &renderer_wasm_t::setPointSize)
-    .function("setLodScaleBase", &renderer_wasm_t::setLodScaleBase)
+    .function("setGapFill", &renderer_wasm_t::setGapFill)
     .function("setPixelErrorThreshold", &renderer_wasm_t::setPixelErrorThreshold)
     .function("setRenderDensityPx", &renderer_wasm_t::setRenderDensityPx)
     .function("setGpuMemoryBudgetMb", &renderer_wasm_t::setGpuMemoryBudgetMb)

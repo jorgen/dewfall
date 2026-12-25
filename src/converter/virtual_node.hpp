@@ -61,6 +61,7 @@ struct virtual_node_t
   std::shared_ptr<uint8_t[]> rep_level_data; // u8, reordered representative level (per-point density cull)
   std::array<uint32_t, 64> prefix_count = {}; // prefix_count[W+1] = draw count for render grid width W
   uint32_t draw_count = 0;
+  double gap_in_steps = 0.0; // measured_gap() of prefix_count
   std::atomic<bool> convert_done{false};
 
   virtual_mat_state mat_state = virtual_mat_state::none;

@@ -191,7 +191,7 @@ struct settings_t
   bool show_bounding_boxes = false;
   bool debug_transitions = false;
   float point_world_size = 0.05f;
-  float lod_scale_base = 1.1f;
+  float gap_fill = 1.5f;
   int up_axis = k_default_up_axis;
   friend bool operator==(const settings_t &, const settings_t &) = default;
 };
@@ -734,7 +734,7 @@ private:
     if (wanted.debug_transitions != _applied.debug_transitions)
       dew_converter_data_source_set_debug_transitions(source, wanted.debug_transitions ? 1 : 0);
     _gl->point_world_size = wanted.point_world_size;
-    _gl->lod_scale_base = wanted.lod_scale_base;
+    _gl->gap_fill = wanted.gap_fill;
     _applied = wanted;
   }
 
@@ -951,7 +951,7 @@ public:
   // A slider that has the focus moves with the arrow keys.
   [[nodiscard]] bool sliding() const
   {
-    return _threshold.focused() || _density.focused() || _spacing.focused() || _budget.focused() || _memory_budget.focused() || _upload_budget.focused() || _in_flight.focused() || _point_size.focused() || _lod_base.focused() || _ground_height.focused();
+    return _threshold.focused() || _density.focused() || _spacing.focused() || _budget.focused() || _memory_budget.focused() || _upload_budget.focused() || _in_flight.focused() || _point_size.focused() || _gap_fill.focused() || _ground_height.focused();
   }
 
   [[nodiscard]] ui::node_t view() const
@@ -1058,7 +1058,7 @@ public:
       }
       rows.push_back(under("Point world size", ui::mount(_point_size, {.value = now.point_world_size, .min = k_smallest_point, .max = k_largest_point, .logarithmic = true, .width = room}),
                            fmt::format("{:.4f}", now.point_world_size)));
-      rows.push_back(under("LOD scale base", ui::mount(_lod_base, {.value = now.lod_scale_base, .min = 1.0f, .max = 5.0f, .width = room}), fmt::format("{:.2f}", now.lod_scale_base)));
+      rows.push_back(under("Gap fill", ui::mount(_gap_fill, {.value = now.gap_fill, .min = 0.0f, .max = 4.0f, .width = room}), fmt::format("{:.2f}", now.gap_fill)));
 
       rows.push_back(ui::label({.text = "Detail", .size = 17}));
       rows.push_back(under("Screen fraction threshold", ui::mount(_threshold, {.value = now.screen_fraction_threshold, .min = 0.01f, .max = 3.0f, .logarithmic = true, .width = room}),
@@ -1157,7 +1157,7 @@ public:
     auto presses = ui::subscribe<ui::press_event_t>(_open_other.press, _browse.press, _open.press, _cancel.press, _arcball.press, _fps.press, _reset_view.press, _pick_area.press, _level.press, _flip.press);
     auto toggles = ui::subscribe<ui::toggle_event_t>(_show_plane.changed, _sky_follows_plane.changed, _render_points.changed, _limit_spacing.changed, _virtual_subnodes.changed, _bounding_boxes.changed, _debug_transitions.changed, _timings.changed);
     auto selections = ui::subscribe<ui::select_event_t>(_attribute.changed, _up_axis.changed);
-    auto slides = ui::subscribe<slide_event_t>(_threshold.changed, _density.changed, _spacing.changed, _budget.changed, _memory_budget.changed, _upload_budget.changed, _in_flight.changed, _point_size.changed, _lod_base.changed, _ground_height.changed);
+    auto slides = ui::subscribe<slide_event_t>(_threshold.changed, _density.changed, _spacing.changed, _budget.changed, _memory_budget.changed, _upload_budget.changed, _in_flight.changed, _point_size.changed, _gap_fill.changed, _ground_height.changed);
     auto edits = ui::subscribe<ui::line_edit_event_t>(_url_edit.changed, _connection_edit.changed);
     auto submits = ui::subscribe<ui::line_edit_event_t>(_url_edit.submitted, _connection_edit.submitted);
     // The scene changes without the controls being told: points stream in, a dataset arrives.
@@ -1273,7 +1273,7 @@ public:
         else if (slide.source == &_ground_height)
           wanted.ground_height = slide.value;
         else
-          wanted.lod_scale_base = slide.value;
+          wanted.gap_fill = slide.value;
         break;
       }
       case 5:
@@ -1330,7 +1330,7 @@ private:
   ui::line_edit_t _url_edit, _connection_edit;
   ui::checkbox_t _show_plane, _sky_follows_plane, _render_points, _limit_spacing, _virtual_subnodes, _bounding_boxes, _debug_transitions, _timings;
   ui::combobox_t _attribute, _up_axis;
-  slider_t _threshold, _density, _spacing, _budget, _memory_budget, _upload_budget, _in_flight, _point_size, _lod_base, _ground_height;
+  slider_t _threshold, _density, _spacing, _budget, _memory_budget, _upload_budget, _in_flight, _point_size, _gap_fill, _ground_height;
 };
 
 // ---- the window
