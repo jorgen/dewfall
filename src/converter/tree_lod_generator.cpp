@@ -794,7 +794,7 @@ static void quantize_morton_remember_indecies_t(storage_handler_t &cache, const 
     // Not one of the children could be read, which has been told. The node has no points then.
     min = node_min;
     max = node_min;
-    morton_data.reset(new uint8_t[0]);
+    morton_data = std::make_unique<uint8_t[]>(1);
     return;
   }
 

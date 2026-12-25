@@ -155,6 +155,7 @@ add_executable(dew_render_wasm
     ${_conv}/node_decode.cpp
     ${_core}/blob_manager.cpp
     ${_conv}/input_data_source_registry.cpp
+    ${_conv}/input_dataset.cpp # a dataset as input: its part names are read by the registry and processor_t
     ${_core}/input_storage_map.cpp
     ${_core}/storage_backend.cpp
     ${_core}/object_backend.cpp

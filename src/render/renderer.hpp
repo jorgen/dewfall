@@ -23,6 +23,8 @@
 #include "renderer_callbacks.hpp"
 #include "camera.hpp"
 
+#include <vector>
+
 struct dew_renderer_t
 {
   dew_renderer_t()
