@@ -266,6 +266,8 @@ private:
 
   int64_t _read_sort_budget;
   int64_t _read_sort_active_approximate_size;
+  int64_t _unwritten_size = 0; // what was sorted and is not written yet: it takes from the budget too
+  vio::event_pipe_t<uint64_t> _points_off_memory;
 
   std::unique_ptr<attribute_index_map_t> _attribute_index_map;
   std::vector<std::string> _cached_attribute_names;
@@ -285,6 +287,7 @@ private:
   void handle_file_reading_done(input_data_id_t &&file);
   void handle_index_write_done();
   void handle_storage_error(dew_error_t &&errors);
+  void handle_points_off_memory(uint64_t &&size);
   void handle_points_written(const storage_header_t &header, attributes_id_t attributes, std::vector<storage_location_t> &&locations);
   void handle_tree_done_with_input(input_data_id_t &&events);
   void maybe_start_lod();

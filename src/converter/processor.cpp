@@ -70,6 +70,7 @@ processor_t::processor_t(std::string url, file_existence_requirement_t existence
   , _point_reader(_input_event_loop, _thread_pool, _attributes_configs, _perf_stats, _input_init, _sub_added, _sorted_points, _point_reader_done_with_file, _point_reader_file_errors)
   , _read_sort_budget(uint64_t(1) << 30)
   , _read_sort_active_approximate_size(0)
+  , _points_off_memory(_event_loop, bind(&processor_t::handle_points_off_memory))
 {
   _destination = destination;
   _event_loop.add_about_to_block_listener(this);
@@ -502,7 +503,7 @@ upload_stats_t processor_t::upload_stats() const
 
 void processor_t::about_to_block()
 {
-  while (_read_sort_budget - _read_sort_active_approximate_size > 0)
+  while (_read_sort_budget - _read_sort_active_approximate_size - _unwritten_size > 0)
   {
     auto next_input = _input_data_source_registry.next_input_to_process();
     if (!next_input)
@@ -920,10 +921,22 @@ void processor_t::handle_sorted_points(sorted_chunk_t &&chunk)
   for (auto &piece : chunk.pieces)
   {
     _input_data_source_registry.handle_sorted_points(piece.header.input_id, piece.header.morton_min, piece.header.morton_max);
-    _storage_handler.write(
-      piece.header, piece.attributes_id, std::move(piece.buffers),
-      [this](const storage_header_t &header, attributes_id_t attributes, std::vector<storage_location_t> locations, const dew_error_t &) { this->handle_points_written(header, attributes, std::move(locations)); });
+    uint64_t size = 0;
+    for (auto &buffer : piece.buffers.buffers)
+      size += buffer.size;
+    _unwritten_size += int64_t(size);
+    _storage_handler.write(piece.header, piece.attributes_id, std::move(piece.buffers),
+                           [this, size](const storage_header_t &header, attributes_id_t attributes, std::vector<storage_location_t> locations, const dew_error_t &) {
+                             this->handle_points_written(header, attributes, std::move(locations));
+                             _points_off_memory.post_event(uint64_t(size));
+                           });
   }
+}
+
+// Reading can be much faster than writing, on a slow disk or when it is the same one. about_to_block reads on.
+void processor_t::handle_points_off_memory(uint64_t &&size)
+{
+  _unwritten_size -= int64_t(size);
 }
 
 void processor_t::handle_file_errors(file_error_t &&error)
