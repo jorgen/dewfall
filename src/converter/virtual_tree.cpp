@@ -393,7 +393,10 @@ static void process_virtual_node(virtual_node_t &v, const resident_source_t &src
       // Don't count this leaf's own still-resident monolith against its own cut (bug #1): real_gpu_used includes
       // it while unfreed, so the cut could never grow into the space its monolith will vacate -> deadlock.
       const size_t real_less_own = f.real_gpu_used > f.own_monolith_bytes ? f.real_gpu_used - f.own_monolith_bytes : 0;
-      if (f.gpu_memory_budget == 0 || real_less_own + *f.gpu_memory_used + est_bytes <= f.gpu_memory_budget)
+      const auto fits = [&] { return f.gpu_memory_budget == 0 || real_less_own + (f.kept ? f.kept->monolith_bytes() : 0) + *f.gpu_memory_used + est_bytes <= f.gpu_memory_budget; };
+      while (!fits() && f.kept && f.kept->give_up_oldest())
+        ;
+      if (fits())
         upload_virtual_node(v, src, f);
     }
     if (v.gpu_state == render_node_gpu_state::uploaded)
@@ -414,10 +417,11 @@ static void process_virtual_node(virtual_node_t &v, const resident_source_t &src
   else if (v.mat_state != virtual_mat_state::none)
   {
     // Deferred eviction (R9): hold an unselected node for a TTL so a brief deselect (panning across a cut, a
-    // frustum clip) resumes with zero rework. Never free while a materialize job is still in flight.
+    // frustum clip) resumes with zero rework, and for as long as the memory is not needed. Never free while a
+    // materialize job is still in flight.
     const bool in_flight = (v.mat_state == virtual_mat_state::materializing && !v.convert_done.load(std::memory_order_acquire));
     const uint32_t age = f.frame_index - v.last_selected_frame;
-    if (!in_flight && age > f.evict_ttl_frames)
+    if (!in_flight && age > f.evict_ttl_frames && (f.gpu_memory_tight || v.gpu_state != render_node_gpu_state::uploaded))
       evict_virtual_node(v, *f.callbacks, f.gpu_memory_used);
   }
   for (auto &c : v.children)
@@ -490,8 +494,12 @@ void process_virtual_trees(render_list_t &render_list, virtual_frame_t &f)
     // pegging is_animating on it would busy-loop the renderer (bug #1).
     f.any_animating = f.any_animating || cut.animating;
     node.virtual_cut_live_frames = cut_covered ? node.virtual_cut_live_frames + 1 : 0;
-    node.draw_suppressed = true; // promoted -> monolith never drawn (ancestors + virtual cut carry the region)
-    if (node.virtual_cut_live_frames >= f.monolith_free_after_frames && node.gpu_state == render_node_gpu_state::uploaded && !node.monolith_freed)
+    // Except for a monolith that is already on the screen: that goes when all of the cut is there to replace it.
+    if (!node.monolith_shown || (cut_covered && !cut.animating && cut.uploaded == cut.selected))
+      node.draw_suppressed = true;
+    if (node.draw_suppressed)
+      node.monolith_shown = false;
+    if (node.draw_suppressed && node.virtual_cut_live_frames >= f.monolith_free_after_frames && node.gpu_state == render_node_gpu_state::uploaded && !node.monolith_freed)
       free_monolith(node, *f.callbacks); // R3
   }
 }
@@ -617,6 +625,15 @@ void destroy_virtual_subtree(std::unique_ptr<virtual_node_t> &root, render::call
     return;
   destroy_virtual_node_recursive(*root, callbacks, gpu_memory_used);
   root.reset();
+}
+
+size_t virtual_subtree_gpu_bytes(const virtual_node_t &node)
+{
+  size_t bytes = node.gpu_state == render_node_gpu_state::uploaded ? node.gpu_memory_size : 0;
+  for (const auto &c : node.children)
+    if (c)
+      bytes += virtual_subtree_gpu_bytes(*c);
+  return bytes;
 }
 
 bool virtual_subtree_has_inflight(const virtual_node_t &node)

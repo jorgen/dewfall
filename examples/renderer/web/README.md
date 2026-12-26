@@ -70,6 +70,9 @@ The link adds these to the query above:
 | `spacing` | Least spacing; Limit point spacing is on when it is there |
 | `ground` | Ground height, from 0 (below all of the data) to 1 (above all of it); 0 when it is not there |
 
+The budgets can be given too, though **Copy link** does not write them: `gpumem` and `cpumem`, in MB. Without them a
+phone gets 512 and 256, and a desktop 512 and 1024 (`src/deviceProfile.ts`).
+
 A parameter that cannot be read is left out of the view and named above the controls.
 
 ## Controls

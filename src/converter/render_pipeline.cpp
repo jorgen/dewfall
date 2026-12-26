@@ -18,10 +18,12 @@
 #include "render_pipeline.hpp"
 
 #include "data_source.hpp"
+#include "frustum.hpp"
 #include "memory_budget.hpp" // estimate_node_cpu_bytes / estimate_node_gpu_bytes (byte-gated IO)
 #include "native_node_data_loader.hpp" // loaded_node_impl_data_t (salvage data_handler on promotion)
 #include "point_gap.hpp"
 #include "renderer.hpp"
+#include "resident_source.hpp"
 #include "virtual_tree.hpp" // destroy_virtual_subtree
 
 #include <vio/thread_pool.h>
@@ -104,58 +106,194 @@ bool node_is_busy(const render_node_t &node)
   return false;
 }
 
+static uint64_t node_key(const node_id_t &id)
+{
+  uint64_t key;
+  static_assert(sizeof(key) == sizeof(id));
+  std::memcpy(&key, &id, sizeof(key));
+  return key;
+}
+
+size_t resident_bytes(const render_node_t &node)
+{
+  if (node.resident)
+    return node.resident->cpu_bytes; // the handler is the same one, and in this
+  if (!node.resident_handler)
+    return 0;
+  const auto &info = node.resident_handler->data_info;
+  return size_t(info[0].size) + (info[1].data ? size_t(info[1].size) : 0);
+}
+
+kept_nodes_t::key_t kept_nodes_t::key_of(const tree_walker_data_t &data)
+{
+  return {node_key(data.node), uint64_t(data.input_id.data) << 32 | data.input_id.sub};
+}
+
+void kept_nodes_t::add(render_node_ptr node)
+{
+  const key_t key = key_of(node->walker_data);
+  if (auto old = _age_of.find(key); old != _age_of.end())
+    give_up(_by_age.find(old->second));
+  entry_t entry{std::move(node), 0, 0};
+  entry.virtual_bytes = entry.node->virtual_root ? virtual_subtree_gpu_bytes(*entry.node->virtual_root) : 0;
+  entry.cpu_bytes = resident_bytes(*entry.node);
+  _monolith_bytes += entry.node->gpu_memory_size;
+  _virtual_bytes += entry.virtual_bytes;
+  _cpu_bytes += entry.cpu_bytes;
+  _age_of[key] = _next_age;
+  _by_age.emplace(_next_age++, std::move(entry));
+
+  // The budgets go by bytes. A buffer has a cost of its own, which counts where the nodes are small.
+  constexpr size_t most_nodes = 4096;
+  if (_by_age.size() > most_nodes)
+    give_up_oldest();
+}
+
+render_node_ptr kept_nodes_t::remove(by_age_t::iterator it)
+{
+  entry_t entry = std::move(it->second);
+  _age_of.erase(key_of(entry.node->walker_data));
+  _by_age.erase(it);
+  _monolith_bytes -= entry.node->gpu_memory_size;
+  _virtual_bytes -= entry.virtual_bytes;
+  _cpu_bytes -= entry.cpu_bytes;
+  return std::move(entry.node);
+}
+
+void kept_nodes_t::give_up(by_age_t::iterator it)
+{
+  render_node_ptr node = remove(it);
+  destroy_render_node(*node, _callbacks, nullptr, &_virtual_gpu_used); // nothing is being loaded for it
+}
+
+render_node_ptr kept_nodes_t::take(const tree_walker_data_t &wanted)
+{
+  auto age = _age_of.find(key_of(wanted));
+  return age == _age_of.end() ? nullptr : remove(_by_age.find(age->second));
+}
+
+bool kept_nodes_t::give_up_oldest()
+{
+  if (_by_age.empty())
+    return false;
+  give_up(_by_age.begin());
+  return true;
+}
+
+bool kept_nodes_t::give_up_oldest_resident()
+{
+  if (_cpu_bytes == 0)
+    return false;
+  give_up(std::find_if(_by_age.begin(), _by_age.end(), [](const auto &entry) { return entry.second.cpu_bytes > 0; }));
+  return true;
+}
+
+void kept_nodes_t::clear()
+{
+  while (give_up_oldest())
+    ;
+}
+
+void let_go_of_render_node(
+    render_node_ptr node,
+    render::callback_manager_t &callbacks,
+    render::node_data_loader_t *node_loader,
+    size_t *virtual_gpu_used,
+    render_list_t &deferred_destroy,
+    kept_nodes_t &kept)
+{
+  if (node_is_busy(*node))
+  {
+    // A worker is still decoding this departed node; destroying it now would spin-wait the main thread.
+    // Defer it -- the data source drains pending_destroy each frame once the job finishes.
+    deferred_destroy.push_back(std::move(node));
+    return;
+  }
+  if (node->loads_salvage_only)
+  {
+    if (node->load_handle != render::invalid_load_handle)
+      node_loader->cancel(node->load_handle);
+    node->load_handle = render::invalid_load_handle;
+    node->loaded_data.release();
+    node->loads_salvage_only = false;
+    node->salvage_lost = true;
+    node->io_state = render_node_io_state::loaded;
+  }
+  const bool has_monolith = node->gpu_state == render_node_gpu_state::uploaded;
+  const bool has_cut = node->monolith_freed && node->virtual_root;
+  if (!node->resident_building && (has_monolith || has_cut))
+    kept.add(std::move(node));
+  else
+    destroy_render_node(*node, callbacks, node_loader, virtual_gpu_used);
+}
+
 render_list_t build_render_list(
     const std::vector<tree_walker_data_t> &walker_nodes,
     render_list_t &&previous_list,
     float fade_duration_ms,
+    const render::frustum_t &frustum,
     render::callback_manager_t &callbacks,
     render::node_data_loader_t *node_loader,
     size_t *virtual_gpu_used,
-    render_list_t &deferred_destroy)
+    render_list_t &deferred_destroy,
+    kept_nodes_t &kept)
 {
   render_list_t new_list;
   new_list.reserve(walker_nodes.size() + 16);
 
+  const auto enter = [&](const tree_walker_data_t &wanted) {
+    render_node_ptr node = kept.take(wanted);
+    if (!node)
+      node = std::make_unique<render_node_t>();
+    // What comes back into the view was there all along. What is wanted again because the camera came closer fades in
+    // over the coarser points that are drawn in its place.
+    const bool was_there = node->left_view;
+    node->left_view = false;
+    node->walker_data = wanted;
+    node->fade_state = was_there ? render_node_fade_state::steady : render_node_fade_state::fade_in;
+    node->fade_ms = was_there ? fade_duration_ms : 0.0f;
+    new_list.push_back(std::move(node));
+  };
+
+  const auto leave = [&](render_node_ptr node) {
+    const auto &box = node->walker_data.aabb;
+    const bool in_view = node->walker_data.frustum_visible && frustum.test_aabb(box.min, box.max) != render::frustum_intersection_t::outside;
+    if (in_view && node->gpu_state == render_node_gpu_state::uploaded)
+    {
+      if (node->fade_state != render_node_fade_state::fade_out)
+      {
+        node->fade_ms = node->fade_state == render_node_fade_state::fade_in ? std::max(fade_duration_ms - node->fade_ms, 0.0f) : 0.0f;
+        node->fade_state = render_node_fade_state::fade_out;
+      }
+      if (node->fade_ms < fade_duration_ms)
+      {
+        new_list.push_back(std::move(node));
+        return;
+      }
+    }
+    // One that was on its way out in the view is not all there.
+    node->left_view = !in_view && node->fade_state != render_node_fade_state::fade_out;
+    let_go_of_render_node(std::move(node), callbacks, node_loader, virtual_gpu_used, deferred_destroy, kept);
+  };
+
   auto wit = walker_nodes.begin();
   auto pit = previous_list.begin();
 
-  while (wit != walker_nodes.end() && pit != previous_list.end())
+  while (wit != walker_nodes.end() || pit != previous_list.end())
   {
-    auto &pnode = **pit;
-    if (render_node_less_than(*wit, pnode.walker_data))
+    if (pit == previous_list.end() || (wit != walker_nodes.end() && render_node_less_than(*wit, (*pit)->walker_data)))
     {
-      auto node = std::make_unique<render_node_t>();
-      node->walker_data = *wit;
-      node->fade_state = render_node_fade_state::fade_in;
-      node->fade_ms = 0.0f;
-      new_list.push_back(std::move(node));
+      enter(*wit);
       ++wit;
     }
-    else if (render_node_less_than(pnode.walker_data, *wit))
+    else if (wit == walker_nodes.end() || render_node_less_than((*pit)->walker_data, *wit))
     {
-      if (pnode.fade_state != render_node_fade_state::fade_out)
-      {
-        pnode.fade_state = render_node_fade_state::fade_out;
-        pnode.fade_ms = 0.0f;
-      }
-      if (pnode.gpu_state == render_node_gpu_state::uploaded && pnode.fade_ms < fade_duration_ms)
-      {
-        new_list.push_back(std::move(*pit));
-      }
-      else if (node_is_busy(pnode))
-      {
-        // A worker is still decoding this departed node; destroying it now would spin-wait the main thread.
-        // Defer it -- the data source drains pending_destroy each frame once the job finishes.
-        deferred_destroy.push_back(std::move(*pit));
-      }
-      else
-      {
-        destroy_render_node(pnode, callbacks, node_loader, virtual_gpu_used);
-      }
+      leave(std::move(*pit));
       ++pit;
     }
     else
     {
+      auto &pnode = **pit;
       pnode.walker_data.frustum_visible = wit->frustum_visible;
       std::memcpy(pnode.walker_data.format, wit->format, sizeof(wit->format));
       std::memcpy(pnode.walker_data.locations, wit->locations, sizeof(wit->locations));
@@ -164,46 +302,14 @@ render_list_t build_render_list(
       pnode.walker_data.tight_aabb = wit->tight_aabb;
       if (pnode.fade_state == render_node_fade_state::fade_out)
       {
+        // From as much of it as is still there.
         pnode.fade_state = render_node_fade_state::fade_in;
-        pnode.fade_ms = 0.0f;
+        pnode.fade_ms = std::max(fade_duration_ms - pnode.fade_ms, 0.0f);
       }
       new_list.push_back(std::move(*pit));
       ++wit;
       ++pit;
     }
-  }
-
-  while (wit != walker_nodes.end())
-  {
-    auto node = std::make_unique<render_node_t>();
-    node->walker_data = *wit;
-    node->fade_state = render_node_fade_state::fade_in;
-    node->fade_ms = 0.0f;
-    new_list.push_back(std::move(node));
-    ++wit;
-  }
-
-  while (pit != previous_list.end())
-  {
-    auto &pnode = **pit;
-    if (pnode.fade_state != render_node_fade_state::fade_out)
-    {
-      pnode.fade_state = render_node_fade_state::fade_out;
-      pnode.fade_ms = 0.0f;
-    }
-    if (pnode.gpu_state == render_node_gpu_state::uploaded && pnode.fade_ms < fade_duration_ms)
-    {
-      new_list.push_back(std::move(*pit));
-    }
-    else if (node_is_busy(pnode))
-    {
-      deferred_destroy.push_back(std::move(*pit)); // still decoding: defer (see above)
-    }
-    else
-    {
-      destroy_render_node(pnode, callbacks, node_loader, virtual_gpu_used);
-    }
-    ++pit;
   }
 
   return new_list;
@@ -223,7 +329,7 @@ static void convert_node_data(render_node_t &node, render::node_data_loader_t *n
   {
     node.loaded_data.release();
   }
-  else
+  else if (!node.loads_salvage_only) // the rest is of the monolith, which is being drawn
   {
     node.point_count = node.loaded_data.point_count;
     node.offset = node.loaded_data.offset;
@@ -250,7 +356,8 @@ io_upload_stats_t process_io_and_upload(
     double attr_min, double attr_max,
     bool promote_leaves,
     size_t virtual_gpu_used,
-    std::vector<render::loaded_node_data_t> *reap_sink)
+    std::vector<render::loaded_node_data_t> *reap_sink,
+    kept_nodes_t *kept)
 {
   using clock = std::chrono::high_resolution_clock;
   auto to_ms = [](auto d) { return std::chrono::duration<double, std::milli>(d).count(); };
@@ -260,6 +367,9 @@ io_upload_stats_t process_io_and_upload(
   stats.backlog_bytes = limits.deferred_backlog_bytes;
   std::vector<priority_entry_t> load_list;
   std::vector<priority_entry_t> upload_list;
+  // On the GPU, next to what is in view. The room is given to what is in view when there is no other.
+  std::vector<priority_entry_t> beside_view;
+  size_t beside_view_bytes = 0;
 
   // Phase A: Single pass — compute distances, advance state machine, classify nodes
   auto t0 = clock::now();
@@ -274,8 +384,17 @@ io_upload_stats_t process_io_and_upload(
     glm::dvec3 nearest = glm::clamp(camera_position, taabb.min, taabb.max);
     node.cached_distance = glm::length(nearest - camera_position);
 
+    const priority_entry_t entry{i, node.cached_distance, node.walker_data.frustum_visible, node.walker_data.lod};
+
     if (node.gpu_state == render_node_gpu_state::uploaded)
+    {
       stats.gpu_memory_used += node.gpu_memory_size;
+      if (!node.walker_data.frustum_visible && node.fade_state != render_node_fade_state::fade_out && node.io_state == render_node_io_state::loaded && !node.is_virtual_source && !node.resident_building)
+      {
+        beside_view.push_back(entry);
+        beside_view_bytes += node.gpu_memory_size;
+      }
+    }
 
     switch (node.io_state)
     {
@@ -291,15 +410,27 @@ io_upload_stats_t process_io_and_upload(
         stats.io_in_flight++;
       }
       stats.backlog_bytes += estimate_node_cpu_bytes(node.walker_data);
-      stats.projected_gpu_bytes += estimate_node_gpu_bytes(node.walker_data);
+      if (!node.loads_salvage_only)
+        stats.projected_gpu_bytes += estimate_node_gpu_bytes(node.walker_data);
       break;
     case render_node_io_state::converting:
       if (node.convert_done.load(std::memory_order_acquire))
       {
+        if (node.loads_salvage_only)
+        {
+          if (node.loaded_data._impl_data)
+            node.resident_handler = std::static_pointer_cast<loaded_node_impl_data_t>(node.loaded_data._impl_data)->data_handler;
+          if (reap_sink)
+            reap_sink->push_back(std::move(node.loaded_data));
+          node.loaded_data.release();
+          node.loads_salvage_only = false;
+          node.io_state = render_node_io_state::loaded;
+          break;
+        }
         if (node.loaded_data.vertex_data && node.loaded_data.point_count > 0)
         {
           node.io_state = render_node_io_state::loaded;
-          upload_list.push_back({i, node.cached_distance});
+          upload_list.push_back(entry);
         }
         else
         {
@@ -307,7 +438,8 @@ io_upload_stats_t process_io_and_upload(
         }
       }
       stats.backlog_bytes += estimate_node_cpu_bytes(node.walker_data);
-      stats.projected_gpu_bytes += estimate_node_gpu_bytes(node.walker_data);
+      if (!node.loads_salvage_only)
+        stats.projected_gpu_bytes += estimate_node_gpu_bytes(node.walker_data);
       break;
     case render_node_io_state::loaded:
       // Charge ONLY while awaiting upload: a steady-state node keeps io_state==loaded after upload, but its
@@ -315,7 +447,7 @@ io_upload_stats_t process_io_and_upload(
       // bytes are already in gpu_memory_used above -- charging here too would permanently starve new IO.
       if (node.gpu_state == render_node_gpu_state::none)
       {
-        upload_list.push_back({i, node.cached_distance});
+        upload_list.push_back(entry);
         // Decoded outputs are exact now; the decode inputs are still alive via _impl_data's data_handler
         // until the post-upload reap, so keep charging the estimate for them.
         stats.backlog_bytes += node.loaded_data.vertex_data_size + node.loaded_data.attribute_data_size + node.loaded_data.rep_level_data_size + estimate_node_input_bytes(node.walker_data);
@@ -325,8 +457,8 @@ io_upload_stats_t process_io_and_upload(
     case render_node_io_state::none:
       // monolith_freed: a live virtual cut represents this leaf; don't reload its monolith (R3). On un-promotion
       // the promoter clears monolith_freed + io_state so it reloads here.
-      if (node.gpu_state == render_node_gpu_state::none && node.fade_state != render_node_fade_state::fade_out && !node.monolith_freed)
-        load_list.push_back({i, node.cached_distance});
+      if ((node.gpu_state == render_node_gpu_state::none || node.loads_salvage_only) && node.fade_state != render_node_fade_state::fade_out && !node.monolith_freed)
+        load_list.push_back(entry);
       break;
     case render_node_io_state::failed:
       break;
@@ -335,8 +467,43 @@ io_upload_stats_t process_io_and_upload(
   auto t1 = clock::now();
   stats.scan_classify_ms = to_ms(t1 - t0);
 
-  // Phase B: Schedule IO — sort by distance, issue closest first
-  auto dist_cmp = [](const priority_entry_t &a, const priority_entry_t &b) { return a.distance < b.distance; };
+  // The virtual nodes of the leaves in the list. What the kept nodes have is given up as it is needed.
+  const size_t wanted_virtual_bytes = virtual_gpu_used - (kept ? std::min(kept->virtual_bytes(), virtual_gpu_used) : 0);
+  const auto nearest_first = [](const priority_entry_t &a, const priority_entry_t &b) { return a.distance < b.distance; };
+  std::sort(beside_view.begin(), beside_view.end(), nearest_first);
+  const auto make_room = [&](size_t bytes, bool for_the_view) {
+    const auto fits = [&] {
+      return stats.gpu_memory_used + wanted_virtual_bytes + (kept ? kept->monolith_bytes() + kept->virtual_bytes() : 0) + bytes <= limits.gpu_memory_budget;
+    };
+    while (!fits() && kept && kept->give_up_oldest())
+      ;
+    while (!fits() && for_the_view && !beside_view.empty())
+    {
+      auto &node = *render_list[beside_view.back().index];
+      beside_view.pop_back();
+      stats.gpu_memory_used -= node.gpu_memory_size;
+      beside_view_bytes -= node.gpu_memory_size;
+      destroy_render_node(node, callbacks, node_loader, nullptr);
+      node.gpu_memory_size = 0;
+      node.salvage_lost = false;
+      node.monolith_shown = false;
+      node.fade_state = render_node_fade_state::fade_in;
+      node.fade_ms = 0.0f;
+    }
+    return fits();
+  };
+  make_room(0, true); // the budget can have been made smaller
+
+  // What is beside the view is loaded ahead, which must not cost what was in view a moment ago.
+  const size_t beside_view_budget = limits.gpu_memory_budget / 8;
+
+  // Phase B: Schedule IO — what is in view first, closest first. A node is as close as what it is a coarser copy of, and
+  // comes before it.
+  auto dist_cmp = [](const priority_entry_t &a, const priority_entry_t &b) {
+    if (a.visible != b.visible)
+      return a.visible;
+    return a.distance != b.distance ? a.distance < b.distance : a.lod > b.lod;
+  };
   std::sort(load_list.begin(), load_list.end(), dist_cmp);
 
   for (auto &entry : load_list)
@@ -351,7 +518,7 @@ io_upload_stats_t process_io_and_upload(
     // its buffers wait (possibly forever, if the GPU budget is full) in the same heap. The GPU-fit gate skips
     // loads the upload loop could not accept anyway, so nothing is decoded just to stall.
     const uint64_t est_cpu = estimate_node_cpu_bytes(node.walker_data);
-    const uint64_t est_gpu = estimate_node_gpu_bytes(node.walker_data);
+    const uint64_t est_gpu = node.loads_salvage_only ? 0 : estimate_node_gpu_bytes(node.walker_data);
     // Escape hatch: always admit the closest node when nothing is in flight or awaiting upload. A single
     // node whose estimate exceeds the cap must still make progress, else it blocks itself (and everything
     // behind it) forever.
@@ -361,7 +528,11 @@ io_upload_stats_t process_io_and_upload(
       stats.io_denied_backlog++;
       break;
     }
-    if (stats.gpu_memory_used + virtual_gpu_used + stats.projected_gpu_bytes + est_gpu > limits.gpu_memory_budget)
+    // The rest of the list is beside the view too.
+    if (!entry.visible && beside_view_bytes + stats.projected_gpu_bytes + est_gpu > beside_view_budget)
+      break;
+    const size_t can_be_freed = entry.visible ? beside_view_bytes : 0;
+    if (stats.gpu_memory_used - can_be_freed + wanted_virtual_bytes + stats.projected_gpu_bytes + est_gpu > limits.gpu_memory_budget)
     {
       stats.io_denied_gpu++;
       break;
@@ -394,18 +565,24 @@ io_upload_stats_t process_io_and_upload(
     if (bytes_uploaded >= limits.max_upload_bytes)
       break;
     auto &node = *render_list[entry.index];
+    auto &loaded = node.loaded_data;
+    const bool should_normalize = attribute_should_normalize(loaded.attribute_type, loaded.attribute_components, attr_min, attr_max);
+    if (should_normalize) // it is uploaded as floats
+      node.gpu_memory_size = loaded.vertex_data_size + size_t(loaded.point_count) * size_t(loaded.attribute_components) * sizeof(float) + loaded.rep_level_data_size + sizeof(node.camera_view) + sizeof(node.params_data);
+
     // Unified GPU budget (R7): leave room for the virtual nodes' total (last frame) so real + virtual together
     // are bounded by gpu_memory_budget, not just the real monoliths.
-    if (stats.gpu_memory_used + virtual_gpu_used + node.gpu_memory_size > limits.gpu_memory_budget)
+    if (!entry.visible && beside_view_bytes + node.gpu_memory_size > beside_view_budget)
       break;
-
-    auto &loaded = node.loaded_data;
+    if (!make_room(node.gpu_memory_size, entry.visible))
+      break;
+    if (!entry.visible)
+      beside_view_bytes += node.gpu_memory_size;
 
     // Normalize attribute if needed (CPU work)
     auto tn0 = clock::now();
     std::shared_ptr<uint8_t[]> normalized_data;
     uint32_t normalized_size = 0;
-    const bool should_normalize = attribute_should_normalize(loaded.attribute_type, loaded.attribute_components, attr_min, attr_max);
     if (should_normalize)
     {
       normalized_data = normalize_attribute_to_float(loaded.attribute_data, loaded.attribute_data_size,
@@ -533,14 +710,6 @@ static float node_shown(const render_node_t &node, float fade_duration_ms, uint3
 
 using shown_by_node_t = ankerl::unordered_dense::map<uint64_t, octants_shown_t>;
 
-static uint64_t node_key(const node_id_t &id)
-{
-  uint64_t key;
-  static_assert(sizeof(key) == sizeof(id));
-  std::memcpy(&key, &id, sizeof(key));
-  return key;
-}
-
 // What is drawn over each node that has children in the list. A node whose points are in several parts counts as there
 // when all of them are, and so do the nodes of an octant, which can be several where the level between is left out. One
 // that is out of view is not drawn, and is not missed: it must not make the dots grow in what is seen of its octant.
@@ -636,6 +805,7 @@ int emit_draws(
 
     points_rendered += draw_size;
     nodes_drawn++;
+    node.monolith_shown = true;
   }
 
   // Pass 2: fading nodes
@@ -694,6 +864,7 @@ int emit_draws(
 
     points_rendered += draw_size;
     nodes_drawn++;
+    node.monolith_shown = true;
   }
 
   return nodes_drawn;
@@ -720,6 +891,8 @@ void handle_attribute_change(
       node.load_handle = render::invalid_load_handle;
     }
     node.loaded_data.release();
+    node.loads_salvage_only = false;
+    node.monolith_shown = false;
     if (node.gpu_state == render_node_gpu_state::uploaded)
     {
       if (node.gpu_buffers[1].user_ptr)

@@ -292,6 +292,16 @@ struct recording_consumer_t
     return live;
   }
 
+  // What all the buffers there are hold.
+  [[nodiscard]] uint64_t live_bytes() const
+  {
+    uint64_t bytes = 0;
+    for (const auto &entry : buffers)
+      if (!entry.second.destroyed)
+        bytes += uint64_t(entry.second.initialized_bytes);
+    return bytes;
+  }
+
   [[nodiscard]] bool known(void *user_ptr) const
   {
     auto it = buffers.find(reinterpret_cast<uintptr_t>(user_ptr));
@@ -914,4 +924,217 @@ TEST_CASE("render: removing the data source stops the draw groups")
   MESSAGE("groups before removal: ", before.group_count, "  after: ", after.group_count);
   REQUIRE(after.group_count == 0);
   REQUIRE(after.point_draw_size == 0);
+}
+
+namespace
+{
+const char *k_sheet_path = "render_callback_sheet.dew";
+
+// A flat square, wide enough that a view of it from near by shows a small part.
+constexpr double k_sheet_across = 512 * 4 * k_scale;
+source_t make_sheet_source()
+{
+  constexpr int32_t side = 512;
+  source_t out;
+  for (int32_t y = 0; y < side; y++)
+    for (int32_t x = 0; x < side; x++)
+      add_point(out, x * 4, y * 4, (x * 7 + y * 3) & 3);
+  return out;
+}
+
+// Finds what is drawn coarser than it was: a node that was all there, is still wanted and in view, and is not all there.
+struct detail_watch_t
+{
+  bool forget_out_of_view = true; // what left the view may have been given up for the budget
+  std::unordered_set<uint64_t> shown;
+  int lost = 0;             // nodes, summed over the frames
+  int frames_with_loss = 0;
+  int frames = 0;
+  uint64_t most_gpu_bytes = 0;
+
+  static uint64_t key(const dew::converter::node_id_t &id)
+  {
+    uint64_t out;
+    std::memcpy(&out, &id, sizeof(out));
+    return out;
+  }
+
+  static bool all_there(const dew::converter::render_node_t &node)
+  {
+    using namespace dew::converter;
+    if (node.draw_suppressed)
+      return node.virtual_root && node.virtual_root->gpu_state == render_node_gpu_state::uploaded && node.virtual_root->fade_state == render_node_fade_state::steady;
+    return node.gpu_state == render_node_gpu_state::uploaded && node.fade_state == render_node_fade_state::steady;
+  }
+
+  void look(render_fixture_t &fixture)
+  {
+    std::unordered_set<uint64_t> in_view;
+    int lost_now = 0;
+    for (auto &node : fixture.data_source->render_list)
+    {
+      if (!node->walker_data.frustum_visible || node->fade_state == dew::converter::render_node_fade_state::fade_out)
+        continue;
+      const uint64_t id = key(node->walker_data.node);
+      in_view.insert(id);
+      if (all_there(*node))
+        shown.insert(id);
+      else if (shown.count(id))
+        lost_now++;
+    }
+    if (forget_out_of_view)
+      std::erase_if(shown, [&](uint64_t id) { return !in_view.count(id); });
+    lost += lost_now;
+    frames_with_loss += lost_now > 0;
+    frames++;
+    most_gpu_bytes = std::max(most_gpu_bytes, fixture.consumer.live_bytes());
+  }
+};
+
+// Looking down at the sheet from a point over it, `along` from 0 to 1 of the way across.
+void look_down_at(render_fixture_t &fixture, double along, double height = 0.22)
+{
+  const double across = k_sheet_across;
+  const double at[3] = {across * along, across * 0.5, 0.0};
+  const double eye[3] = {at[0], at[1], at[2] + across * height};
+  const double up[3] = {0, 1, 0};
+  dew_camera_look_at(fixture.camera, eye, at, up);
+}
+
+void pan(render_fixture_t &fixture, detail_watch_t &watch, double from, double to, int steps)
+{
+  for (int i = 1; i <= steps; i++)
+  {
+    look_down_at(fixture, from + (to - from) * i / steps);
+    run_frame(fixture.renderer, fixture.camera, fixture.consumer);
+    watch.look(fixture);
+    std::this_thread::sleep_for(k_frame_pause);
+  }
+}
+} // namespace
+
+TEST_CASE("render: panning back shows what was there before, as long as the budget holds it")
+{
+  render_fixture_t fixture(k_sheet_path, make_sheet_source(), 2000);
+  dew_converter_data_source_set_pixel_error_threshold(fixture.data_source, 0.3);
+  detail_watch_t watch;
+  watch.forget_out_of_view = false;
+  double at = 0.3;
+  look_down_at(fixture, at);
+  render_until_settled(fixture.renderer, fixture.camera, fixture.consumer);
+  // Stop now and then, so that all of the way there has been on the screen.
+  for (int stop = 0; stop < 5; stop++, at += 0.08)
+  {
+    pan(fixture, watch, at, at + 0.08, 20);
+    render_until_settled(fixture.renderer, fixture.camera, fixture.consumer);
+    watch.look(fixture);
+  }
+  watch.lost = watch.frames_with_loss = watch.frames = 0;
+  const uint64_t uploaded = fixture.consumer.initialized_bytes;
+  pan(fixture, watch, at, 0.3, 100);
+  MESSAGE("panning back: ", watch.frames_with_loss, " of ", watch.frames, " frames with less detail than was there, ", watch.lost, " nodes in all, ",
+          (fixture.consumer.initialized_bytes - uploaded) / 1024, " KB uploaded again");
+  CHECK(watch.lost == 0);
+}
+
+TEST_CASE("render: what is loaded ahead leaves the budget to what has been in view")
+{
+  render_fixture_t fixture(k_sheet_path, make_sheet_source(), 2000);
+  dew_converter_data_source_set_pixel_error_threshold(fixture.data_source, 0.3);
+  look_down_at(fixture, 0.3);
+  render_until_settled(fixture.renderer, fixture.camera, fixture.consumer);
+  uint64_t wanted = 0;
+  for (auto &node : fixture.data_source->render_list)
+    wanted += dew::converter::estimate_node_gpu_bytes(node->walker_data);
+
+  // Room for all of it, which is not a reason to fill it with what nobody has looked at.
+  render_fixture_t phone(k_sheet_path, make_sheet_source(), 2000);
+  dew_converter_data_source_set_pixel_error_threshold(phone.data_source, 0.3);
+  dew_converter_data_source_set_gpu_memory_budget(phone.data_source, wanted);
+  look_down_at(phone, 0.3);
+  render_until_settled(phone.renderer, phone.camera, phone.consumer);
+  uint64_t beside = 0;
+  int not_there = 0;
+  for (auto &node : phone.data_source->render_list)
+    if (node->walker_data.frustum_visible)
+      not_there += !detail_watch_t::all_there(*node);
+    else if (node->gpu_state == dew::converter::render_node_gpu_state::uploaded)
+      beside += node->gpu_memory_size;
+  MESSAGE("beside the view: ", beside / 1024, " KB of a budget of ", wanted / 1024, " KB");
+  CHECK(not_there == 0);
+  CHECK(beside > 0);
+  CHECK(beside <= wanted / 8);
+}
+
+TEST_CASE("render: a pan with a tight budget keeps what is in view, and stays within the budget")
+{
+  render_fixture_t fixture(k_sheet_path, make_sheet_source(), 2000);
+  dew_converter_data_source_set_pixel_error_threshold(fixture.data_source, 0.3);
+  look_down_at(fixture, 0.3);
+  render_until_settled(fixture.renderer, fixture.camera, fixture.consumer);
+  const uint64_t wanted = fixture.consumer.live_bytes();
+  // Three quarters of what one view wants.
+  const uint64_t budget = wanted * 3 / 4;
+
+  render_fixture_t tight(k_sheet_path, make_sheet_source(), 2000);
+  dew_converter_data_source_set_pixel_error_threshold(tight.data_source, 0.3);
+  dew_converter_data_source_set_gpu_memory_budget(tight.data_source, budget);
+  look_down_at(tight, 0.3);
+  render_until_settled(tight.renderer, tight.camera, tight.consumer);
+  detail_watch_t watch;
+  watch.look(tight);
+  double at = 0.3;
+  for (int i = 0; i < 6; i++) // to and fro, on the whole to the right
+  {
+    pan(tight, watch, at, at + 0.10, 30);
+    pan(tight, watch, at + 0.10, at + 0.05, 15);
+    at += 0.05;
+  }
+  MESSAGE("tight pan: ", watch.frames_with_loss, " of ", watch.frames, " frames with loss, ", watch.lost, " nodes in all; most in use ", watch.most_gpu_bytes / 1024, " KB of ", budget / 1024,
+          " KB, one view wants ", wanted / 1024, " KB");
+  CHECK(watch.lost == 0);
+  CHECK(watch.most_gpu_bytes <= budget);
+
+  // Held still it settles, and then nothing more is moved to the GPU.
+  render_until_settled(tight.renderer, tight.camera, tight.consumer);
+  const uint64_t uploaded = tight.consumer.initialized_bytes;
+  for (int i = 0; i < 60; i++)
+  {
+    run_frame(tight.renderer, tight.camera, tight.consumer);
+    watch.look(tight);
+    std::this_thread::sleep_for(k_frame_pause);
+  }
+  CHECK(tight.consumer.initialized_bytes == uploaded);
+  CHECK(watch.lost == 0);
+}
+
+TEST_CASE("render: a leaf stays drawn while the points for its virtual nodes are loaded again")
+{
+  render_fixture_t fixture(k_unbalanced_path, make_unbalanced_source(), 4000);
+  // Room for the points of a few of the leaves. The others are drawn as they are, until there is room for them too.
+  fixture.data_source->cpu_resident_budget = 100 * 1024;
+  const double across = double(1 << 18) * k_scale;
+  const double at[3] = {across / 2, across / 2, across / 2};
+  const double eye[3] = {at[0] + across * 0.6, at[1], at[2] + across * 0.3};
+  const double up[3] = {0, 0, 1};
+  dew_camera_look_at(fixture.camera, eye, at, up);
+  render_until_settled(fixture.renderer, fixture.camera, fixture.consumer);
+  detail_watch_t watch;
+  watch.look(fixture);
+  uint32_t promoted_before = 0, promoted = 0;
+  uint64_t resident = 0;
+  dew_converter_data_source_get_virtual_stats(fixture.data_source, &promoted_before, nullptr, &resident, nullptr);
+  CHECK(resident <= fixture.data_source->cpu_resident_budget);
+
+  fixture.data_source->cpu_resident_budget = 1024 * 1024;
+  for (int i = 0; i < 300; i++)
+  {
+    run_frame(fixture.renderer, fixture.camera, fixture.consumer);
+    watch.look(fixture);
+    std::this_thread::sleep_for(std::chrono::milliseconds(4));
+  }
+  dew_converter_data_source_get_virtual_stats(fixture.data_source, &promoted, nullptr, &resident, nullptr);
+  MESSAGE("leaves: ", watch.frames_with_loss, " of ", watch.frames, " frames with loss, ", watch.lost, " in all; promoted ", promoted_before, " and then ", promoted);
+  CHECK(promoted > promoted_before);
+  CHECK(watch.lost == 0);
 }

@@ -17,6 +17,7 @@
 ************************************************************************/
 #include "data_source_converter.hpp"
 #include "data_source.hpp"
+#include "frustum.hpp"
 #include "input_header.hpp"
 #include "lod_quantize.hpp" // make_lod_random_offsets (same scheme as the converter)
 #include "native_node_data_loader.hpp"
@@ -35,6 +36,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <utility>
 #include <fmt/printf.h>
 
 #include "renderer.hpp"
@@ -48,18 +50,6 @@ using namespace dew::core;
 static size_t estimate_resident_cpu(const dyn_points_data_handler_t &h)
 {
   size_t bytes = h.data_info[0].size + size_t(h.header.point_count) * 3u * sizeof(float);
-  if (h.data_info[1].data)
-    bytes += h.data_info[1].size;
-  return bytes;
-}
-
-// CPU bytes a bare salvage handler pins (morton codes + attribute blob) on an unpromoted promotion-candidate
-// leaf. Unlike estimate_resident_cpu this excludes the future r32x3 decode -- it hasn't happened yet. A
-// PROMOTED node's handler is the same shared_ptr as resident->data_handler and already inside
-// resident->cpu_bytes, so it must never be charged through this.
-static size_t salvage_handler_bytes(const dyn_points_data_handler_t &h)
-{
-  size_t bytes = h.data_info[0].size;
   if (h.data_info[1].data)
     bytes += h.data_info[1].size;
   return bytes;
@@ -158,6 +148,7 @@ dew_converter_data_source_t::~dew_converter_data_source_t()
     if (np)
       destroy_render_node(*np, callbacks, node_loader.get(), &virtual_gpu_used);
   pending_destroy.clear();
+  kept_nodes.clear();
 }
 
 void dew_converter_data_source_t::add_to_frame(dew_frame_camera_t *c_camera, dew_to_render_t *to_render)
@@ -197,6 +188,7 @@ void dew_converter_data_source_t::add_to_frame(dew_frame_camera_t *c_camera, dew
       heap_probe_override(heap_bytes, heap_max);
     else
       probe_heap(heap_bytes, heap_max);
+    heap_max = heap_ceiling(total_memory_budget, heap_max);
     heap_bytes_last = heap_bytes;
     heap_max_last = heap_max;
     const auto probe_level = compute_brake_level(heap_bytes, heap_max);
@@ -238,6 +230,7 @@ void dew_converter_data_source_t::add_to_frame(dew_frame_camera_t *c_camera, dew
     if (debug_transitions)
       fmt::print(stderr, "[transition-debug] === ATTRIBUTE CHANGE to '{}' ===\n", current_attribute_name);
     handle_attribute_change(render_list, callbacks, node_loader.get());
+    kept_nodes.clear(); // they have the other attribute
 
     current_attr_min = 0.0;
     current_attr_max = 1.0;
@@ -290,20 +283,18 @@ void dew_converter_data_source_t::add_to_frame(dew_frame_camera_t *c_camera, dew
   // and re-park the ones still decoding. This keeps the main thread from ever spin-waiting on a convert.
   if (!pending_destroy.empty())
   {
-    render_list_t still_busy;
-    still_busy.reserve(pending_destroy.size());
-    for (auto &np : pending_destroy)
-    {
-      if (np && node_is_busy(*np))
-        still_busy.push_back(std::move(np));
-      else if (np)
+    render_list_t retired = std::exchange(pending_destroy, {});
+    for (auto &np : retired)
+      if (new_attribute && !node_is_busy(*np)) // it has the other attribute
         destroy_render_node(*np, callbacks, node_loader.get(), &virtual_gpu_used);
-    }
-    pending_destroy = std::move(still_busy);
+      else
+        let_go_of_render_node(std::move(np), callbacks, node_loader.get(), &virtual_gpu_used, pending_destroy, kept_nodes);
   }
 
+  render::frustum_t frustum;
+  frustum.update(camera.view_projection);
   render_list = build_render_list(walker_subsets, std::move(render_list),
-      fade_duration_ms, callbacks, node_loader.get(), &virtual_gpu_used, pending_destroy);
+      fade_duration_ms, frustum, callbacks, node_loader.get(), &virtual_gpu_used, pending_destroy, kept_nodes);
   frame_timings.render_list_size = int(render_list.size());
   auto t_after_build = clock::now();
 
@@ -317,7 +308,7 @@ void dew_converter_data_source_t::add_to_frame(dew_frame_camera_t *c_camera, dew
       io_limits.deferred_backlog_bytes += estimate_node_cpu_bytes(np->walker_data);
   auto io_stats = process_io_and_upload(render_list, camera_position, tree_config,
       callbacks, node_loader.get(), convert_pool, camera, io_limits,
-      current_attr_min, current_attr_max, enable_virtual_subtrees, virtual_gpu_used, &cpu_reap_queue);
+      current_attr_min, current_attr_max, enable_virtual_subtrees, virtual_gpu_used, &cpu_reap_queue, &kept_nodes);
   decoded_backlog_bytes_last.store(io_stats.backlog_bytes, std::memory_order_relaxed);
   // Free this frame's dead decoded CPU buffers on a worker (their dtor cascade is ~140 render-thread samples).
   if (!cpu_reap_queue.empty())
@@ -326,6 +317,8 @@ void dew_converter_data_source_t::add_to_frame(dew_frame_camera_t *c_camera, dew
     cpu_reap_queue.clear();
   }
   frame_timings.io_in_flight = io_stats.io_in_flight;
+  const bool out_of_room = io_stats.io_denied_gpu > 0 && io_stats.io_in_flight == 0 && io_stats.uploads_done == 0;
+  frames_out_of_room = out_of_room ? frames_out_of_room + 1 : 0;
   frame_timings.scan_classify_ms = io_stats.scan_classify_ms;
   frame_timings.schedule_io_ms = io_stats.schedule_io_ms;
   frame_timings.normalize_ms = io_stats.normalize_ms;
@@ -351,6 +344,17 @@ void dew_converter_data_source_t::add_to_frame(dew_frame_camera_t *c_camera, dew
     // Under heap pressure stop starting new promotions: each one pins a resident source (codes + full
     // re-decode + attrs) in the already-tight CPU heap. Existing cuts keep rendering.
     int builds_left = frame_brake >= brake_level_t::high ? 0 : int(virtual_max_promotions_per_frame);
+    // Whether `extra` more bytes stay within `limit`, once the kept nodes have given up what they can.
+    const auto resident_fits = [&](size_t extra, size_t limit) {
+      while (resident_cpu_used + extra > limit)
+      {
+        const size_t before = kept_nodes.cpu_bytes();
+        if (!kept_nodes.give_up_oldest_resident())
+          return false;
+        resident_cpu_used -= std::min(resident_cpu_used, before - kept_nodes.cpu_bytes());
+      }
+      return true;
+    };
     bool recovery_fired = false; // a recovery reload was kicked this frame -> keep the dirty-driven host ticking
     for (auto &np : render_list)
     {
@@ -374,15 +378,13 @@ void dew_converter_data_source_t::add_to_frame(dew_frame_camera_t *c_camera, dew
       }
       // R5 recovery: a leaf un-promoted by the CPU budget kept its (still-uploaded) monolith but genuinely
       // freed its salvage handler, and the salvage lift only runs on a fresh upload -- so it can never
-      // re-promote through the normal path. Once budget headroom returns, free the monolith and reset io so
-      // the IO scan reloads it: the additive octree's coarser ancestors cover the leaf during the reload
-      // exactly like the initial load, the fresh upload re-lifts the handler, and promotion proceeds. The
+      // re-promote through the normal path. Once budget headroom returns, load it again for the handler alone:
+      // the monolith stays on the screen until the virtual cut is there to replace it. The
       // hysteresis must include THIS leaf's own resident estimate (mortons + r32x3 decode + attrs, computable
       // from walker formats without the handler): gating on the aggregate alone lets a leaf whose resident
       // exceeds budget/4 defeat the 3/4 band and ping-pong evict<->reload forever. An oversized leaf that can
       // never fit the band simply stays on its monolith -- the stable, intended fallback. fade_out nodes are
-      // departing: destroying their monolith mid-crossfade would pop the region off screen (and the reload
-      // would never run; build_render_list destroys non-uploaded fade-outs).
+      // departing.
       //
       // The estimate reads node.point_count, which a convert_pool worker writes (convert_node_data)
       // right up until it publishes convert_done. So compute it INSIDE the state guard, never before
@@ -397,19 +399,13 @@ void dew_converter_data_source_t::add_to_frame(dew_frame_camera_t *c_camera, dew
         const size_t resident_estimate =
           size_t(node.point_count) * (size_t(size_for_format(node.walker_data.format[0].type, node.walker_data.format[0].components)) + 3u * sizeof(float) +
                                       (node.walker_data.locations[1].size > 0 ? size_t(size_for_format(node.walker_data.format[1].type, node.walker_data.format[1].components)) : 0u));
-        if (resident_cpu_used + resident_estimate <= frame_cpu_resident_budget * 3 / 4)
+        if (resident_fits(resident_estimate, frame_cpu_resident_budget * 3 / 4))
         {
           --builds_left;             // a reload leads to a resident build soon; count it against the ramp
           node.salvage_lost = false; // one-shot; re-armed only by another R5 eviction
           recovery_fired = true;     // the reload starts NEXT frame's IO scan -> tick the host until it kicks in
-          for (auto &b : node.gpu_buffers)
-            if (b.user_ptr)
-              callbacks.do_destroy_buffer(b);
-          if (node.params_buffer.user_ptr)
-            callbacks.do_destroy_buffer(node.params_buffer);
-          node.gpu_state = render_node_gpu_state::none;
+          node.loads_salvage_only = true;
           node.io_state = render_node_io_state::none;
-          node.gpu_memory_size = 0;
           continue;
         }
       }
@@ -439,9 +435,18 @@ void dew_converter_data_source_t::add_to_frame(dew_frame_camera_t *c_camera, dew
       // its virtual cut materializes, then the cut refines it coarse->fine. Set before the per-frame build cap so a
       // leaf still waiting its turn to promote isn't flashed at full res either. (Un-promotion / A-B-off / departure
       // reset draw_suppressed elsewhere; a leaf that stops being promotable falls back to its monolith there.)
-      node.draw_suppressed = true;
-      if (builds_left <= 0 || resident_cpu_used >= frame_cpu_resident_budget)
-        continue; // ramp over frames; and don't promote while over the CPU-resident budget (R5)
+      // One that is already on the screen stays there until the cut is.
+      if (!node.monolith_shown)
+        node.draw_suppressed = true;
+      if (builds_left <= 0)
+        continue; // ramp over frames
+      // Don't promote past the CPU-resident budget (R5): another leaf would have to give up its cut for it.
+      const size_t handler_bytes = resident_bytes(node); // is counted already
+      if (!resident_fits(estimate_resident_cpu(*node.resident_handler) - handler_bytes, frame_cpu_resident_budget))
+      {
+        node.draw_suppressed = false;
+        continue;
+      }
       --builds_left;
       // Kick the resident decode onto convert_pool (R11) -- keeps the ~1-2ms/leaf morton decode off the render
       // thread. The job captures &node (stable: build_render_list moves the unique_ptr, not the object) + a ref
@@ -468,6 +473,8 @@ void dew_converter_data_source_t::add_to_frame(dew_frame_camera_t *c_camera, dew
     vf.gpu_memory_budget = gpu_memory_budget;
     vf.gpu_memory_used = &virtual_gpu_used;
     vf.real_gpu_used = io_stats.gpu_memory_used; // monolith GPU total this frame -> shared budget gate
+    vf.kept = &kept_nodes;
+    vf.gpu_memory_tight = io_stats.gpu_memory_used + virtual_gpu_used - kept_nodes.virtual_bytes() > gpu_memory_budget / 4 * 3;
     vf.virtual_min_points = virtual_min_points;
     vf.frame_index = ++virtual_frame_counter;
     vf.delta_ms = delta_ms;
@@ -503,21 +510,13 @@ void dew_converter_data_source_t::add_to_frame(dew_frame_camera_t *c_camera, dew
     // R5: CPU-resident budget. Recompute the pinned total (finalized residents + in-flight async builds, whose
     // pending_resident is already allocated -- bug #2), then un-promote farthest-first until under budget; the
     // evicted leaf falls back to its monolith (reload it if R3 had freed it).
-    resident_cpu_used = 0;
+    resident_cpu_used = kept_nodes.cpu_bytes();
     for (auto &np : render_list)
-    {
-      if (np->is_virtual_source && np->resident)
-        resident_cpu_used += np->resident->cpu_bytes;
-      else if (np->resident_building && np->resident_handler)
-        resident_cpu_used += estimate_resident_cpu(*np->resident_handler);
-      else if (np->resident_handler)
-        // Bare salvage copy on an unpromoted candidate leaf: real heap bytes that previously went uncounted.
-        // (A promoted node's handler is the same shared_ptr inside resident->cpu_bytes -- branch 1 covers it.)
-        resident_cpu_used += salvage_handler_bytes(*np->resident_handler);
-    }
+      resident_cpu_used += np->resident_building && np->resident_handler ? estimate_resident_cpu(*np->resident_handler) : resident_bytes(*np);
     // Under critical heap pressure enforce down to a quarter of the budget: un-promotions genuinely free
     // resident + handler bytes, the most effective relief the renderer has.
     const size_t resident_target = frame_brake == brake_level_t::critical ? frame_cpu_resident_budget / 4 : frame_cpu_resident_budget;
+    resident_fits(0, resident_target);
     while (resident_cpu_used > resident_target)
     {
       // Tier 1: drop bare salvage handlers from unpromoted candidates farthest-first. Cheap (no virtual
@@ -528,7 +527,7 @@ void dew_converter_data_source_t::add_to_frame(dew_frame_camera_t *c_camera, dew
           bare = np.get();
       if (bare)
       {
-        resident_cpu_used -= std::min(resident_cpu_used, salvage_handler_bytes(*bare->resident_handler));
+        resident_cpu_used -= std::min(resident_cpu_used, resident_bytes(*bare));
         bare->resident_handler.reset();
         bare->draw_suppressed = false; // no cut is coming; the monolith must draw again
         bare->salvage_lost = true;
@@ -584,7 +583,9 @@ void dew_converter_data_source_t::add_to_frame(dew_frame_camera_t *c_camera, dew
         converting++;
       if (np->gpu_state == render_node_gpu_state::uploaded)
         uploaded++;
-      if (np->fade_state == render_node_fade_state::fade_in)
+      // One that there has been no room for all this while is not on its way in, and is no reason to draw more frames.
+      const bool waits_for_room = np->io_state == render_node_io_state::none && np->gpu_state == render_node_gpu_state::none && frames_out_of_room > 120;
+      if (np->fade_state == render_node_fade_state::fade_in && !waits_for_room)
         fading_in++;
       if (np->fade_state == render_node_fade_state::fade_out)
         fading_out++;
@@ -877,6 +878,7 @@ void dew_converter_data_source_set_enable_virtual_subtrees(struct dew_converter_
   if (on == cds->enable_virtual_subtrees)
     return;
   cds->enable_virtual_subtrees = on;
+  cds->kept_nodes.clear(); // they are drawn the other way
   if (!on)
   {
     // Turn-off: tear every virtual cut down and fall the leaves back to their monoliths, so draw_suppressed

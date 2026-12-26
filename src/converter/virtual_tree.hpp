@@ -35,6 +35,8 @@ namespace dew::converter
 {
 using namespace dew::core;
 
+class kept_nodes_t;
+
 // Everything the per-frame virtual passes need, bundled to keep signatures small.
 struct virtual_frame_t
 {
@@ -50,6 +52,8 @@ struct virtual_frame_t
   size_t real_gpu_used = 0;             // monolith GPU bytes this frame -> the shared budget admission gate
   size_t own_monolith_bytes = 0;        // the current source leaf's still-resident monolith (reclaimable) -> not
                                         //   counted against its own cut, else the cut can never grow (deadlock)
+  kept_nodes_t *kept = nullptr;         // given up, oldest first, for a virtual node that does not fit
+  bool gpu_memory_tight = true;         // unselected virtual nodes have to go when their time is up
   uint32_t virtual_min_points = 1;
   uint32_t frame_index = 0;             // monotonic per-frame counter (selection + TTL eviction age)
   uint32_t evict_ttl_frames = 30;       // hold an unselected virtual node this many frames before freeing it
@@ -107,5 +111,8 @@ void destroy_virtual_subtree(std::unique_ptr<virtual_node_t> &root, render::call
 // render pipeline to DEFER (rather than block on) destroying a departed node whose virtual cut is still
 // decoding -- destroy_virtual_subtree would otherwise spin-wait on the main thread.
 bool virtual_subtree_has_inflight(const virtual_node_t &root);
+
+// What the uploaded nodes of a subtree have on the GPU.
+size_t virtual_subtree_gpu_bytes(const virtual_node_t &root);
 
 } // namespace dew::converter

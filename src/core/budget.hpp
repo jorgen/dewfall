@@ -74,6 +74,14 @@ enum class brake_level_t : uint32_t
   critical = 2,
 };
 
+// The ceiling the brake goes by. The one the wasm module is linked with is for desktops: a phone kills the page long
+// before the heap is there, so with a small budget the heap is held back from growing much past that budget.
+inline uint64_t heap_ceiling(uint64_t total_bytes, uint64_t heap_max)
+{
+  constexpr uint64_t least = 512ull * 1024 * 1024;
+  return std::min(heap_max, std::max(least, total_bytes > UINT64_MAX / 2 ? UINT64_MAX : total_bytes * 2));
+}
+
 inline brake_level_t compute_brake_level(uint64_t heap_bytes, uint64_t heap_max)
 {
   if (heap_max == 0)

@@ -94,6 +94,12 @@ struct render_node_t
   // runs on a fresh upload, the promoter must free the monolith and reload to re-acquire the handler once
   // budget headroom returns — without this flag the leaf is stranded on its full-res monolith forever.
   bool salvage_lost = false;
+  // The load in flight is only for the handler above: the monolith is on the GPU, and stays drawn meanwhile.
+  bool loads_salvage_only = false;
+  // The monolith has been on the screen. It is then drawn until the virtual cut that is to replace it is all there.
+  bool monolith_shown = false;
+  // Not wanted any more because it went out of the view, not because something coarser will do.
+  bool left_view = false;
 };
 
 struct frame_timings_t

@@ -106,6 +106,9 @@ export function linkedView(params: URLSearchParams): { view: LinkedView; ignored
     controls.limitSpacing = true;
     controls.minPointSpacing = spacing;
   }
+  // Not in the links made here, since they belong to the device.
+  set('gpuMemoryBudgetMb', read('gpumem', within(CONTROL_RANGES.gpuMemoryBudgetMb)));
+  set('memoryBudgetMb', read('cpumem', within(CONTROL_RANGES.memoryBudgetMb)));
   set('enableVirtualSubtrees', read('virtual', onOrOff));
   set('showBoundingBoxes', read('boxes', onOrOff));
 

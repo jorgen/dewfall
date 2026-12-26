@@ -14,7 +14,7 @@ import { installDecodeWorkerPool } from './decodeWorkerPool';
 import { detectDeviceProfile } from './deviceProfile';
 import type { LinkedView } from './shareLink';
 
-// Device-class defaults (mobile gets small memory/GPU/IO budgets; desktop keeps the historical values).
+// Device-class defaults (mobile gets smaller CPU/IO budgets; desktop keeps the historical values).
 // Evaluated once — the profile also sizes the decode-worker pool below.
 const DEVICE_PROFILE = detectDeviceProfile();
 
@@ -93,7 +93,7 @@ export interface ViewControls {
 }
 
 // Defaults match the C++ gl_renderer fields (point_world_size 0.05, gap_fill 1.5); the streaming
-// and memory values come from the device profile (mobile gets small budgets, desktop the historical ones).
+// and memory values come from the device profile (see deviceProfile.ts).
 export const DEFAULT_CONTROLS: ViewControls = {
   mode: 'orbit',
   upAxis: 4,
@@ -122,6 +122,8 @@ export const CONTROL_RANGES = {
   pixelErrorThreshold: [0.01, 3],
   renderDensityPx: [0.5, 6],
   groundHeight: [0, 1],
+  gpuMemoryBudgetMb: [64, 4096],
+  memoryBudgetMb: [64, 4096],
 } as const;
 
 const applySpacing = (r: Renderer, c: ViewControls) => r.setMinPointSpacing(c.limitSpacing ? c.minPointSpacing : 0);

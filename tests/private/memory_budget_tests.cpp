@@ -82,6 +82,16 @@ TEST_CASE("derive_budgets mobile target and clamps")
   }
 }
 
+TEST_CASE("the brake's ceiling follows a small budget")
+{
+  REQUIRE(heap_ceiling(1024_mb, 1024_mb) == 1024_mb); // a desktop: what the module is linked with
+  REQUIRE(heap_ceiling(256_mb, 1024_mb) == 512_mb);   // a phone
+  REQUIRE(heap_ceiling(384_mb, 1024_mb) == 768_mb);
+  REQUIRE(heap_ceiling(64_mb, 1024_mb) == 512_mb);
+  REQUIRE(heap_ceiling(256_mb, 0) == 0); // native: no probe
+  REQUIRE(compute_brake_level(420_mb, heap_ceiling(256_mb, 1024_mb)) == brake_level_t::high);
+}
+
 TEST_CASE("compute_brake_level boundaries")
 {
   REQUIRE(compute_brake_level(0, 0) == brake_level_t::none);           // native: no probe

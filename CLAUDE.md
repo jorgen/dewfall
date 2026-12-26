@@ -287,6 +287,11 @@ Files in `src/converter/` that bridge converter and renderer:
 - `frustum_tree_walker.hpp/cpp` — walks the octree with frustum culling
 - `render_node.hpp` — `render_node_t`: one entry per visible node, carrying its IO/GPU/fade state machines (`render_node_io_state`, `render_node_gpu_state`, `render_node_fade_state`), GPU buffers, and cached camera distance. Also defines `frame_timings_t`.
 - `render_pipeline.hpp/cpp` — the unified render pipeline over a `render_list_t` (a distance/LOD-sorted vector of `render_node_t`). Each frame: `build_render_list` (diff the walker output against the previous frame's list, spawning fade-ins for new nodes and fade-outs for departed ones), `process_io_and_upload` (single pass: compute distances, advance IO state, schedule closest-first loads under byte gates, decompress/morton-decode on a `convert_pool` worker thread, then upload to the GPU under budget), `update_fades` (frame-time-based crossfade), and `emit_draws` (steady opaque pass + fading pass).
+  What is not wanted any more goes to `kept_nodes_t` with its buffers and is taken from there when it is wanted again; it has
+  what is left of the GPU and CPU budgets, and the oldest are given up when something wanted needs the room. What is drawn
+  is not replaced by something coarser while it is wanted and in view: nodes beside the view give way to those in it, but
+  those in it never to each other. A new state of a node that draws less has to keep to that (`detail_watch_t` in
+  `render_callback_tests.cpp` counts the frames that do not).
 - `native_node_data_loader.hpp/cpp` — async node data loading from disk
 - `worker_node_data_loader.hpp/cpp` — wasm decode-worker loading path (globalThis.__dewDecodePool)
 
