@@ -1487,7 +1487,7 @@ TEST_CASE("extend: adding to the same place does not grow the file by what is re
   }
   const uint64_t live = bytes_in(last.live());
   MESSAGE("live ", first_live, " -> ", live, ", file ", first_end, " -> ", last.end, ", replaced on the way ", replaced);
-  REQUIRE(replaced > 4 * live);
+  REQUIRE(replaced > 3 * live); // so the file would be past the limit below if it added up
   // An add needs room for its chunks and the new units before the old ones are let go of, so there is
   // always about one dataset's worth of slack here, where all of it changes. It does not add up.
   CHECK(last.end < 3 * live);
