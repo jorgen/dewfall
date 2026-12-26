@@ -1214,7 +1214,7 @@ TEST_CASE("a partial LOD pass generates everything in the trees it makes final")
       final_trees++;
       for (int level = 0; level < 5; level++)
         for (size_t i = 0; i < tree->nodes[level].size(); i++)
-          missing += tree->nodes[level][i] && (tree->data[level][i].data.empty() || tree->data[level][i].point_count == 0);
+          missing += tree->nodes[level][i] && !points_left_out(tree->data[level][i]) && (tree->data[level][i].data.empty() || tree->data[level][i].point_count == 0);
     }
     return missing;
   };

@@ -221,7 +221,9 @@ static void walk_tree(const tree_registry_t &tree_registry, attribute_index_map_
       }
 
       bool was_subdivided = walker.m_previously_subdivided.count(node_id) > 0;
-      if (!visible || !should_subdivide(walker.m_lod_params, possible_nodes.aabbs, was_subdivided))
+      // Where there would be a near copy of what is below, that is shown in its place, near or far, in view or not.
+      const bool left_out = points_left_out(points_collection);
+      if (!left_out && (!visible || !should_subdivide(walker.m_lod_params, possible_nodes.aabbs, was_subdivided)))
         continue;
       // A node whose LOD has not been generated has nothing to show in place of its children.
       if (points_collection.point_count > 0 && lod_meets_min_spacing(lod, walker.m_lod_params.min_cell_level))
@@ -255,7 +257,8 @@ static void walk_tree(const tree_registry_t &tree_registry, attribute_index_map_
             next_tree = tree_registry.get(next_tree_id);
             next_skip = 0;
           }
-          alternating_possible_nodes[!current_buffer_index].emplace_back(next_tree, node_id, next_skip, child_aabb, is_completely_inside_frustum);
+          // For the drawing the parent is the node that is shown behind this one.
+          alternating_possible_nodes[!current_buffer_index].emplace_back(next_tree, left_out ? possible_nodes.parent : node_id, next_skip, child_aabb, is_completely_inside_frustum);
           int child_depth = (current_depth_in_tree == 4) ? 0 : current_depth_in_tree + 1;
           node_id_t child_node_id = {next_tree->id, uint16_t(child_depth), next_tree->node_ids[child_depth][next_skip]};
           walker.m_new_nodes.parent_child_edges.emplace_back(node_id, child_node_id);

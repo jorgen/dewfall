@@ -43,9 +43,29 @@ struct points_collection_t
   uint64_t point_count = 0;
   morton::morton192_t min;
   morton::morton192_t max;
-  int min_lod;
+  int min_lod = 0;
   std::vector<points_subset_t> data;
 };
+
+// An interior node without points is one of two things. Either its LOD unit has not been made yet, or it was made
+// and left out, as it was nearly a copy of what is below it (tree_config_t::lod_leave_out_percent). The second is
+// told by this in min_lod, and by a 'TRG5' registry, which readers that do not know of it refuse.
+//
+// Whoever would show such a node shows its children instead, and theirs if they are left out too. With the
+// default of 50 that is less than twice the points the node would have had. The root of the dataset is never left out.
+inline constexpr int k_left_out_lod = 0x5455304c;
+
+inline bool points_left_out(const points_collection_t &points)
+{
+  return points.min_lod == k_left_out_lod && points.point_count == 0 && points.data.empty();
+}
+
+inline void points_leave_out(points_collection_t &points)
+{
+  points.point_count = 0;
+  points.min_lod = k_left_out_lod;
+  points.data.clear();
+}
 
 inline void points_data_initialize(points_collection_t &to_init, const storage_header_t &header)
 {
@@ -180,6 +200,8 @@ struct tree_registry_t
   // Transient, tree loop only. A tree an insert or a LOD pass had to go into could not be read, so what
   // is in memory is short of data and must not be committed.
   bool tree_load_failed = false;
+  // Some node of the dataset is left out (points_left_out). Kept as the registry's format, and never cleared.
+  bool has_left_out_nodes = false;
   // Opaque serialized input_data_source_registry snapshot, persisted inside the registry blob so a
   // resumed conversion can skip re-added done inputs and restore the watermark. Refreshed by the
   // tree handler right before each checkpoint (via the processor-installed provider); handed back

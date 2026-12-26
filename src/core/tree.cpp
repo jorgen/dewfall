@@ -380,6 +380,10 @@ static constexpr uint32_t k_tree_registry_magic_v2 = 0x32475254u; // 'TRG2' litt
 static constexpr uint32_t k_tree_registry_magic_v3 = 0x33475254u; // 'TRG3' little-endian
 static constexpr uint32_t k_tree_registry_magic_v4 = 0x34475254u; // 'TRG4' little-endian (grown tree_config: lod flags)
 
+// The layout of v4. It says that there are LOD nodes without a unit (points_left_out): a reader that does not know of
+// them would show a hole there. A dataset without such nodes is still written as v4.
+static constexpr uint32_t k_tree_registry_magic_v5 = 0x35475254u; // 'TRG5' little-endian
+
 // The v2 on-disk layout of tree_config_t (before read_chunk_byte_target). Field order matches the
 // live struct so the memcpy'd bytes line up.
 struct tree_config_v2_t
@@ -434,7 +438,7 @@ serialized_tree_registry_t tree_registry_serialize(const tree_registry_t &tree_r
   uint8_t *ptr = data.get();
   uint8_t *end_ptr = ptr + tree_registry_size;
 
-  if (!write_memory(ptr, end_ptr, k_tree_registry_magic_v4))
+  if (!write_memory(ptr, end_ptr, tree_registry.has_left_out_nodes ? k_tree_registry_magic_v5 : k_tree_registry_magic_v4))
     return {nullptr, 0};
   if (!write_memory(ptr, end_ptr, tree_registry.node_limit))
     return {nullptr, 0};
@@ -483,10 +487,11 @@ dew_error_t tree_registry_deserialize(const std::unique_ptr<uint8_t[]> &data, ui
   uint32_t first_word = 0;
   if (!read_memory(ptr, end_ptr, first_word))
     return {1, "Invalid tree registry data"};
-  const bool v4 = first_word == k_tree_registry_magic_v4;
+  tree_registry.has_left_out_nodes = first_word == k_tree_registry_magic_v5;
+  const bool v4 = tree_registry.has_left_out_nodes || first_word == k_tree_registry_magic_v4;
   const bool v3 = v4 || first_word == k_tree_registry_magic_v3;
   const bool v2 = v3 || first_word == k_tree_registry_magic_v2;
-  // A future 'TRG5'+ blob would otherwise fall through to the v1 branch (first_word treated as
+  // A future 'TRG6'+ blob would otherwise fall through to the v1 branch (first_word treated as
   // node_limit) and silently misparse. Any 'TRG?' word that is not a known version is a
   // newer-format dataset; refuse it explicitly. (Real node_limit values never reach ~0x54475254.)
   if (!v2 && (first_word & 0x00ffffffu) == 0x00475254u)
@@ -523,6 +528,7 @@ dew_error_t tree_registry_deserialize(const std::unique_ptr<uint8_t[]> &data, ui
     tree_registry.tree_config.read_chunk_byte_target = old_config.read_chunk_byte_target;
     tree_registry.tree_config.lod_all_attributes = 1;
     tree_registry.tree_config.lod_adaptive_sampling = 0;
+    tree_registry.tree_config.lod_leave_out_percent = 0;
   }
   else
   {
@@ -537,6 +543,7 @@ dew_error_t tree_registry_deserialize(const std::unique_ptr<uint8_t[]> &data, ui
     tree_registry.tree_config.node_point_limit = old_config.node_point_limit;
     tree_registry.tree_config.lod_all_attributes = 1;
     tree_registry.tree_config.lod_adaptive_sampling = 0;
+    tree_registry.tree_config.lod_leave_out_percent = 0;
   }
   if (v2)
   {

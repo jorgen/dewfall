@@ -248,7 +248,11 @@ struct tree_config_t
   // One of the reserved bytes, so sizeof stays 56 and TRG4 blobs are unchanged -- an older file
   // reads zero here, which is today's always-seal behaviour.
   uint8_t mutable_dataset = 0;
-  uint8_t reserved_[5] = {};
+  // A LOD node that would keep more than this many percent of the points drawn in its place below it gets no unit:
+  // a near copy costs as much as what it copies, and saves a reader little. 0 keeps every level, which is also what
+  // a file from before this has here. Set via dew_converter_set_lod_leave_out. See points_left_out (tree.hpp).
+  uint8_t lod_leave_out_percent = 50;
+  uint8_t reserved_[4] = {};
 };
 // Chunk point-count clamp: 8M points default cap (a decompressed morton blob is count x up to 24B --
 // keep worst-case read spikes bounded); 16M is the hard ceiling (u32 subset offsets stay far clear).

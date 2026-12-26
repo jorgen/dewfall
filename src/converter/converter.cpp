@@ -343,6 +343,13 @@ void dew_converter_set_lod_all_attributes(dew_converter_t *converter, uint8_t al
   converter->processor.set_pre_init_tree_config(config);
 }
 
+void dew_converter_set_lod_leave_out(dew_converter_t *converter, uint8_t percent)
+{
+  auto config = converter->processor.tree_config_peek();
+  config.lod_leave_out_percent = std::min<uint8_t>(percent, 100);
+  converter->processor.set_pre_init_tree_config(config);
+}
+
 uint8_t dew_converter_drop_attribute(dew_converter_t *converter, const char *name, uint32_t name_size)
 {
   const std::string_view dropped(name, name_size);

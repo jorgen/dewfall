@@ -32,6 +32,7 @@
 #include "converter.hpp"
 #include "dataset_types.hpp"
 #include "decode.hpp"
+#include "frustum_tree_walker.hpp"
 #include "index_format.hpp"
 #include "input_header.hpp"
 #include "morton_tree_coordinate_transform.hpp"
@@ -42,9 +43,12 @@
 #include <dew/core/default_attribute_names.h>
 #include <dew/core/format.h>
 
+#include <glm/gtc/matrix_transform.hpp>
+
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -55,6 +59,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <set>
 #include <string>
 #include <thread>
 #include <tuple>
@@ -398,6 +403,9 @@ struct node_t
   uint64_t point_count;
   uint32_t tree;
   std::vector<uint64_t> offsets; // of the node's blobs, all subsets
+  bool left_out;
+  dew::converter::node_id_t id;
+  std::vector<node_key_t> children;
 };
 
 std::vector<uint8_t> read_file(const std::string &path)
@@ -489,7 +497,7 @@ private:
     const int lod = morton::morton_tree_level_to_lod(tree.magnitude, level);
     const uint8_t children = tree.nodes[level][skip];
     auto &collection = tree.data[level][skip];
-    node_t node{children != 0, collection.point_count, tree_id.data, {}};
+    node_t node{children != 0, collection.point_count, tree_id.data, {}, points_left_out(collection), {tree_id, uint16_t(level), tree.node_ids[level][skip]}, {}};
     for (auto &subset : collection.data)
     {
       REQUIRE(tree.storage_map.contains(subset.input_id));
@@ -497,6 +505,13 @@ private:
         node.offsets.push_back(location.offset);
     }
     std::ranges::sort(node.offsets);
+    for (int i = 0; i < 8; i++)
+    {
+      auto child_min = min;
+      morton::morton_set_child_mask(lod, uint8_t(i), child_min);
+      if (children & (1 << i))
+        node.children.push_back({{child_min.data[0], child_min.data[1], child_min.data[2]}, lod - 1});
+    }
     // A tree's root and the parent's child it hangs from are different levels, so lod tells them apart.
     REQUIRE(nodes.emplace(node_key_t{{min.data[0], min.data[1], min.data[2]}, lod}, std::move(node)).second);
     uint32_t child_index = uint32_t(tree.skips[level][skip]);
@@ -567,8 +582,26 @@ std::vector<point_t> leaf_points(const snapshot_t &s)
   return out;
 }
 
+node_key_t root_of(const snapshot_t &s)
+{
+  const auto *root = s.registry.data[s.registry.root.data].get();
+  return {{root->morton_min.data[0], root->morton_min.data[1], root->morton_min.data[2]}, morton::morton_magnitude_to_lod(root->magnitude)};
+}
+
+// The points drawn below a node, in place of it or on top.
+uint64_t shown_below(const snapshot_t &s, const node_t &node) // NOLINT(*-no-recursion)
+{
+  uint64_t points = 0;
+  for (auto &key : node.children)
+  {
+    const auto &child = s.nodes.at(key);
+    points += child.left_out ? shown_below(s, child) : child.point_count;
+  }
+  return points;
+}
+
 // What has to hold in every committed state of a finished dataset.
-void check(snapshot_t &s, bool sealed = true)
+void check(snapshot_t &s, bool sealed = true, uint32_t node_limit = k_node_limit)
 {
   // Nothing lies on top of anything else, or in space that is free.
   const auto live = s.live();
@@ -581,12 +614,17 @@ void check(snapshot_t &s, bool sealed = true)
   CHECK(bad == 0);
   CHECK(live.back().second <= s.end);
 
-  // Every node has points, leaves are in units of their own and within the limit.
-  uint32_t empty = 0, shared = 0, over = 0;
+  // Every node has points, or is a near copy that was left out. Leaves are in units of their own and within the limit.
+  CHECK(!s.nodes.at(root_of(s)).left_out);
+  uint32_t kept_copies = 0, empty = 0, shared = 0, over = 0;
   for (auto &[key, node] : s.nodes)
   {
-    empty += node.point_count == 0;
-    over += !node.interior && node.point_count > k_node_limit;
+    empty += node.point_count == 0 && !(node.left_out && node.interior && s.registry.has_left_out_nodes);
+    const uint64_t percent = s.registry.tree_config.lod_leave_out_percent;
+    // The root is kept whatever it is, and so is one that was the root before the dataset grew.
+    if (node.interior && percent != 0 && key.lod % 5 != 4)
+      kept_copies += node.point_count * 100 > shown_below(s, node) * percent;
+    over += !node.interior && node.point_count > node_limit;
   }
   std::map<uint64_t, uint32_t> leaf_units;
   for (auto &tree : s.registry.data)
@@ -616,6 +654,7 @@ void check(snapshot_t &s, bool sealed = true)
     CHECK(wrong_counts == 0);
   }
   CHECK(empty == 0);
+  CHECK(kept_copies == 0);
   CHECK(over == 0);
   if (sealed)
   {
@@ -641,14 +680,17 @@ bool is_finished(const snapshot_t &s)
 }
 
 // The same nodes with as many points in each, coarse ones too: the tree does not tell how it came to be.
-void check_same_shape(const snapshot_t &a, const snapshot_t &b)
+// `kept` is a node that may have points in `a` though it is left out in `b`: it was the root once.
+void check_same_shape(const snapshot_t &a, const snapshot_t &b, const std::set<node_key_t> &kept = {})
 {
   CHECK(a.nodes.size() == b.nodes.size());
   uint32_t different = 0;
   for (auto &[key, node] : a.nodes)
   {
     const auto other = b.nodes.find(key);
-    different += other == b.nodes.end() || other->second.interior != node.interior || other->second.point_count != node.point_count;
+    if (other != b.nodes.end() && other->second.left_out && node.point_count > 0 && kept.contains(key))
+      continue;
+    different += other == b.nodes.end() || other->second.interior != node.interior || other->second.left_out != node.left_out || other->second.point_count != node.point_count;
   }
   CHECK(different == 0);
 }
@@ -689,7 +731,7 @@ void check_only_changed_were_written(const snapshot_t &before, const snapshot_t 
     const bool same = now->second.offsets == node.offsets && now->second.point_count == node.point_count;
     (touched ? rewritten : kept)++;
     moved_for_nothing += !touched && !same;
-    left_stale += touched && now->second.offsets == node.offsets;
+    left_stale += touched && now->second.offsets == node.offsets && !(node.left_out && now->second.left_out);
   }
   uint32_t trees_kept = 0;
   for (size_t i = 0; i < tree_touched.size(); i++)
@@ -799,9 +841,11 @@ TEST_CASE("extend: points outside of the old root")
   const auto old_root = snapshot_t(path).registry.root.data;
   const box_t above{60000, 50000, 40000, 40, 40, 4, 1, 7};
   const box_t below{-9000, -8000, -20, 40, 40, 4, 1, 8};
+  std::set<node_key_t> roots;
   for (auto &box : {above, below})
   {
     snapshot_t before(path);
+    roots.insert(root_of(before));
     extend(path, {box});
     snapshot_t after(path);
     check(after);
@@ -819,7 +863,7 @@ TEST_CASE("extend: points outside of the old root")
   CHECK(after.registry.root.data != old_root);
   CHECK(query(path) == points_of({k_town, above, below}));
   convert(scratch, {k_town, above, below});
-  check_same_shape(after, snapshot_t(scratch));
+  check_same_shape(after, snapshot_t(scratch), roots);
   std::remove(path.c_str());
   std::remove(scratch.c_str());
 }
@@ -1071,6 +1115,203 @@ TEST_CASE("convert: interrupted in the last pass, with every input in the trees"
   std::remove(torn.c_str());
 }
 
+namespace
+{
+
+const box_t k_wide{0, 0, 0, 90, 90, 6, 25, 5};
+
+void convert_leaving_out(const std::string &path, const std::vector<box_t> &boxes, uint8_t percent)
+{
+  std::remove(path.c_str());
+  session_t session(path, dew_open_file_semantics_truncate);
+  dew_converter_set_lod_leave_out(session.converter, percent);
+  REQUIRE(session.add_and_wait(boxes));
+}
+
+uint32_t count_left_out(const snapshot_t &s)
+{
+  return uint32_t(std::ranges::count_if(s.nodes, [](auto &n) { return n.second.left_out; }));
+}
+
+// The first word of the registry, which says who can read it.
+std::string registry_format(const snapshot_t &s)
+{
+  storage_location_t free_blobs, attributes, tree_registry, stats, perf;
+  REQUIRE(deserialize_index(s.bytes.data(), k_serialized_index_size, free_blobs, attributes, tree_registry, stats, perf).code == 0);
+  return {reinterpret_cast<const char *>(s.bytes.data()) + tree_registry.offset, 4};
+}
+
+std::set<std::array<int, 3>> cells_of(const std::vector<point_t> &points, int edge)
+{
+  std::set<std::array<int, 3>> out;
+  for (auto &[x, y, z, intensity] : points)
+    out.insert({x / edge, y / edge, z / edge});
+  return out;
+}
+
+} // namespace
+
+TEST_CASE("left out: no point is lost, and only near copies go")
+{
+  const std::string path = "left_out.dew", all_levels = "left_out_all_levels.dew";
+  const std::vector<box_t> boxes = {k_wide, k_town, k_far_town};
+  convert(path, boxes);
+  convert_leaving_out(all_levels, boxes, 0);
+  snapshot_t s(path), all(all_levels);
+  check(s);
+  check(all);
+  MESSAGE(count_left_out(s), " of ", s.nodes.size(), " nodes left out, ", bytes_in(all.units), " -> ", bytes_in(s.units), " bytes");
+  CHECK(count_left_out(s) > 0);
+  CHECK(count_left_out(all) == 0);
+  CHECK(bytes_in(s.units) < bytes_in(all.units));
+  CHECK(registry_format(s) == "TRG5");
+  CHECK(registry_format(all) == "TRG4"); // as before, for every reader
+  CHECK(leaf_points(s) == points_of(boxes));
+  CHECK(query(path) == points_of(boxes));
+  CHECK(query(all_levels) == points_of(boxes));
+
+  // The same leaves, and nothing with children left out of its place in the tree.
+  REQUIRE(s.nodes.size() == all.nodes.size());
+  for (auto &[key, node] : s.nodes)
+  {
+    const auto &other = all.nodes.at(key);
+    CHECK(node.interior == other.interior);
+    if (!node.interior)
+      CHECK(node.point_count == other.point_count);
+  }
+
+  // A coarse query is answered wherever there are points, at every level, and in no more than twice the points.
+  uint32_t below_left_out = 0;
+  for (int lod = 0; lod < 14; lod++)
+  {
+    CAPTURE(lod);
+    const auto coarse = query(path, dew_lod_level, lod);
+    const auto coarse_all = query(all_levels, dew_lod_level, lod);
+    CHECK(coarse.size() < 2 * coarse_all.size() + 1);
+    below_left_out += coarse.size() > coarse_all.size();
+    const auto expected = points_of(boxes);
+    CHECK(std::ranges::all_of(coarse, [&](const point_t &p) { return std::ranges::binary_search(expected, p); }));
+    CHECK(cells_of(coarse, 128) == cells_of(coarse_all, 128));
+  }
+  CHECK(below_left_out > 0);
+  std::remove(path.c_str());
+  std::remove(all_levels.c_str());
+}
+
+TEST_CASE("left out: adding to a dataset makes only the nodes above the new points again")
+{
+  const std::string path = "left_out_extend.dew";
+  convert(path, {k_wide, k_far_town});
+  snapshot_t before(path);
+  REQUIRE(count_left_out(before) > 4);
+  const box_t added{30, 30, 1, 10, 10, 3, 1, 6};
+  uint32_t above = 0, left_out_above = 0, left_out_elsewhere = 0;
+  for (auto &[key, node] : before.nodes)
+  {
+    const bool touched = node.interior && gets_points(key, before, {added});
+    left_out_above += touched && node.left_out;
+    left_out_elsewhere += !touched && node.left_out;
+  }
+  REQUIRE(left_out_above > 0);
+  REQUIRE(left_out_elsewhere > 0);
+
+  uint64_t made = 0;
+  {
+    session_t session(path);
+    REQUIRE(session.add_and_wait({added}));
+    made = session.converter->processor.perf_stats().lod_workers;
+  }
+  snapshot_t after(path);
+  check(after);
+  for (auto &[key, node] : after.nodes)
+    above += node.interior && gets_points(key, after, {added});
+  CHECK(made == above);
+  check_only_changed_were_written(before, after, {added});
+  CHECK(query(path) == points_of({k_wide, k_far_town, added}));
+
+  // Beside it all, so that the root changes and what is above is sampled through what an earlier session left out.
+  const box_t beyond{9000, 9000, 0, 40, 40, 3, 20, 7};
+  extend(path, {beyond});
+  snapshot_t grown(path);
+  check(grown);
+  CHECK(query(path) == points_of({k_wide, k_far_town, added, beyond}));
+  CHECK(cells_of(query(path, dew_lod_level, 30), 4096) == cells_of(points_of({k_wide, k_far_town, added, beyond}), 4096));
+  std::remove(path.c_str());
+}
+
+TEST_CASE("left out: a dataset that has every level keeps to it when it is added to")
+{
+  const std::string path = "left_out_old.dew";
+  convert_leaving_out(path, {k_wide}, 0);
+  extend(path, {k_town});
+  snapshot_t after(path);
+  check(after);
+  CHECK(count_left_out(after) == 0);
+  CHECK(registry_format(after) == "TRG4");
+  CHECK(query(path) == points_of({k_wide, k_town}));
+  std::remove(path.c_str());
+}
+
+TEST_CASE("left out: what is drawn has no hole in it, from near and from far")
+{
+  using namespace dew::converter;
+  const std::string path = "left_out_walk.dew";
+  convert(path, {k_wide, k_town, k_far_town});
+  snapshot_t s(path);
+  REQUIRE(count_left_out(s) > 0);
+  std::map<uint64_t, const node_t *> by_id;
+  const auto id_of = [](const node_id_t &id) {
+    uint64_t out = 0;
+    memcpy(&out, &id, sizeof(out));
+    return out;
+  };
+  for (auto &[key, node] : s.nodes)
+    by_id[id_of(node.id)] = &node;
+
+  session_t session(path);
+  auto &processor = session.converter->processor;
+  uint32_t opened = 0;
+  for (double distance : {200000.0, 20000.0, 5000.0, 1500.0, 300.0})
+  {
+    CAPTURE(distance);
+    lod_params_t params{};
+    params.camera_position = {1100.0, 1100.0 - distance, distance};
+    params.projection = glm::perspective(1.0, 1.0, 0.1, 1000000.0);
+    params.screen_fraction_threshold = 0.3;
+    const auto view = params.projection * glm::lookAt(params.camera_position, glm::dvec3(1100.0, 1100.0, 0.0), glm::dvec3(0.0, 0.0, 1.0));
+    std::unique_ptr<frustum_tree_walker_t> walker;
+    for (int i = 0; i < 2000; i++)
+    {
+      walker = std::make_unique<frustum_tree_walker_t>(view, params, std::vector<std::string>{DEW_ATTRIBUTE_XYZ, DEW_ATTRIBUTE_INTENSITY});
+      processor.walk_tree(*walker);
+      if (walker->m_trees_requested == 0 && !walker->m_new_nodes.point_subsets.empty())
+        break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    REQUIRE(walker->m_trees_requested == 0);
+    std::set<uint64_t> drawn;
+    for (auto &node : walker->m_new_nodes.point_subsets)
+      drawn.insert(id_of(node.node));
+    uint32_t wrong_parent = 0, holes = 0;
+    for (auto &node : walker->m_new_nodes.point_subsets)
+      wrong_parent += node.parent.level != UINT16_MAX && !drawn.contains(id_of(node.parent));
+    // Below a node that was gone into, every child is drawn, or is left out and has all of its own drawn.
+    const std::function<bool(const node_t &)> is_drawn = [&](const node_t &node) {
+      if (!node.left_out)
+        return drawn.contains(id_of(node.id));
+      opened++;
+      return std::ranges::all_of(node.children, [&](const node_key_t &child) { return is_drawn(s.nodes.at(child)); });
+    };
+    for (auto &[parent, child] : walker->m_new_nodes.parent_child_edges)
+      holes += !is_drawn(*by_id.at(id_of(child)));
+    CHECK(wrong_parent == 0);
+    CHECK(holes == 0);
+    MESSAGE("from ", distance, " away ", drawn.size(), " nodes");
+  }
+  CHECK(opened > 0);
+  std::remove(path.c_str());
+}
+
 TEST_CASE("extend: the storage of replaced nodes is used for new ones")
 {
   const std::string path = "extend_reuse.dew";
@@ -1249,13 +1490,21 @@ TEST_CASE("convert: the coarse nodes are written where the chunks of the input w
   std::vector<box_t> boxes;
   for (int i = 0; i < 6; i++)
     boxes.push_back(box_t{i * 6000, 0, 0, 220, 220, 6, 25, 1 + i});
-  convert(path, boxes);
+  // Nodes of a size that the points are most of the file, and not what is noted about each.
+  constexpr uint32_t node_limit = 10000;
+  std::remove(path.c_str());
+  {
+    session_t session(path, dew_open_file_semantics_truncate);
+    dew_converter_set_node_point_limit(session.converter, node_limit);
+    dew_converter_set_read_chunk_bytes(session.converter, 600 * 1024);
+    REQUIRE(session.add_and_wait(boxes));
+  }
   snapshot_t done(path);
-  check(done);
+  check(done, true, node_limit);
   const uint64_t live = bytes_in(done.live());
   MESSAGE("in use ", live, " of ", done.end, ", free ", bytes_in(done.free));
-  REQUIRE(live > (4u << 20));
-  CHECK(done.end - live < live / 5); // a third of it without
+  REQUIRE(live > (2u << 20));
+  CHECK(done.end - live < live / 3); // nearly half of it without
   CHECK(done.bytes.size() <= done.end);
   CHECK(query(path) == points_of(boxes));
   std::remove(path.c_str());

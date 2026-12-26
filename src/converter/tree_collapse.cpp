@@ -33,10 +33,16 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <utility>
 
 namespace dew::converter
 {
 using namespace dew::core;
+
+// What is left as a hole is up to a round's worth, if there is little to write after it. Each round costs a checkpoint,
+// and the thread pool runs empty at its end.
+static constexpr uint64_t k_collapse_rounds = 12;
+static constexpr uint64_t k_min_round_points = 100000;
 
 tree_collapse_runner_t::tree_collapse_runner_t(vio::event_loop_t &event_loop, work_window_t &work_window, tree_registry_t &tree_registry, storage_handler_t &storage, attributes_configs_t &attributes_configs)
   : _event_loop(event_loop)
@@ -58,7 +64,7 @@ static input_data_id_t next_collapsed_id(tree_registry_t &tree_registry)
   return ret;
 }
 
-void tree_collapse_runner_t::collapse_for_pass(const morton::morton192_t &target, std::function<void()> on_done)
+void tree_collapse_runner_t::collapse_for_pass(const morton::morton192_t &target, std::function<void(continue_t &&)> commit, std::function<void()> on_done)
 {
   assert(_jobs.empty() && "one collapse pass at a time");
   _released_bytes = 0;
@@ -127,10 +133,24 @@ void tree_collapse_runner_t::collapse_for_pass(const morton::morton192_t &target
   std::sort(_jobs.begin(), _jobs.end(), [](const collapse_job_t &a, const collapse_job_t &b) { return a.collection.min < b.collection.min; });
 
   _on_done = std::move(on_done);
-  _completed.store(0, std::memory_order_relaxed);
+  _commit = std::move(commit);
+  uint64_t points = 0;
   for (auto &job : _jobs)
+    points += job.collection.point_count;
+  _round_points = _commit ? std::max(points / k_collapse_rounds + 1, k_min_round_points) : points;
+  _round_end = 0;
+  start_round();
+}
+
+void tree_collapse_runner_t::start_round()
+{
+  _round_begin = _round_end;
+  for (uint64_t points = 0; _round_end < _jobs.size() && points < _round_points; _round_end++)
+    points += _jobs[_round_end].collection.point_count;
+  _completed.store(0, std::memory_order_relaxed);
+  for (size_t i = _round_begin; i < _round_end; i++)
   {
-    auto *job_ptr = &job;
+    auto *job_ptr = &_jobs[i];
     _work_window.run([this, job_ptr] { merge_worker(*job_ptr); });
   }
 }
@@ -346,9 +366,9 @@ void tree_collapse_runner_t::handle_worker_done()
 {
   // Void-pipe posts may coalesce, so completion is judged by the counter, not by wake count.
   // Stale wakes after apply see an empty job list and return.
-  if (_jobs.empty())
+  if (_round_begin == _round_end)
     return;
-  if (_completed.load(std::memory_order_acquire) < _jobs.size())
+  if (_completed.load(std::memory_order_acquire) < _round_end - _round_begin)
     return;
   apply_results();
 }
@@ -360,8 +380,10 @@ void tree_collapse_runner_t::apply_results()
       _released_bytes += location.size;
     tree.storage_map.restore_discarded(std::move(locations));
   };
-  for (auto &job : _jobs)
+  for (size_t i = std::exchange(_round_begin, _round_end); i < _round_end; i++)
   {
+    auto &job = _jobs[i];
+    job.sources = {};
     auto *tree = _tree_registry.get(job.tree_id);
     assert(tree && "collapsed trees stay loaded for the duration of the pass");
     if (std::getenv("DEW_DEBUG_CHAIN"))
@@ -419,6 +441,18 @@ void tree_collapse_runner_t::apply_results()
     job.applied = true;
   }
 
+  if (_round_end < _jobs.size())
+  {
+    if (_released_bytes < worth_a_commit)
+    {
+      start_round();
+      return;
+    }
+    _released_bytes = 0;
+    _commit([this] { start_round(); });
+    return;
+  }
+
   // A tree is collapsed when every leaf now has collapsed shape (failed jobs leave it building).
   ankerl::unordered_dense::map<uint32_t, bool, ankerl::unordered_dense::hash<uint32_t>> touched;
   for (auto &job : _jobs)
@@ -432,6 +466,8 @@ void tree_collapse_runner_t::apply_results()
   }
 
   _jobs.clear();
+  _round_begin = _round_end = 0;
+  _commit = {};
   auto on_done = std::move(_on_done);
   _on_done = {};
   on_done();

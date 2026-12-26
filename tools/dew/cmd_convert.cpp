@@ -63,6 +63,7 @@ struct args_t
   uint64_t cache_max_bytes = 0;  // --cache-max-bytes: resident cap for the cache file; 0 = unlimited
   dew_converter_compression_t compression;
   bool inspect = false;
+  bool all_levels = false;       // --all-levels: store the LOD nodes that are nearly copies too
   bool allow_repeated = false;   // --allow-repeated: datasets with inputs in common
   uint32_t node_point_limit = 0; // points per node / blob-size lever; 0 = converter default
 };
@@ -99,6 +100,7 @@ void print_convert_usage()
   fmt::print(stderr, "  -c, --compression <m>    none | zstd | huff0 (default: zstd)\n");
   fmt::print(stderr, "  -n, --node-points <N>    points per octree node (the blob-size lever)\n");
   fmt::print(stderr, "  -x, --drop <a,b,...>     attributes to leave out, such as gps_time\n");
+  fmt::print(stderr, "      --all-levels         store coarse levels that are nearly copies of the next one too\n");
   fmt::print(stderr, "      --allow-repeated     take .dew files that are made from some of the same inputs\n");
   fmt::print(stderr, "      --cache <path>       explicit local cache file for a cloud output\n");
   fmt::print(stderr, "      --cache-max-bytes <N[K|M|G]>  resident cap for the cache file\n");
@@ -117,7 +119,7 @@ bool parse_arguments(int argc, char **argv, args_t &args, int &exit_code)
     exit_code = 0; // help is not an error
     return false;
   }
-  if (!tool::check_options(cmdl, {"i", "inspect", "allow-repeated"}, {"o", "out", "u", "url", "C", "connection", "c", "compression", "n", "node-points", "x", "drop", "cache", "cache-max-bytes"}))
+  if (!tool::check_options(cmdl, {"i", "inspect", "all-levels", "allow-repeated"}, {"o", "out", "u", "url", "C", "connection", "c", "compression", "n", "node-points", "x", "drop", "cache", "cache-max-bytes"}))
     return false;
 
   for (size_t i = 1; i < cmdl.pos_args().size(); i++)
@@ -144,6 +146,7 @@ bool parse_arguments(int argc, char **argv, args_t &args, int &exit_code)
   if (auto v = cmdl("--cache-max-bytes"))
     args.cache_max_bytes = parse_byte_size(v.str().c_str());
   args.inspect = cmdl[{"-i", "--inspect"}];
+  args.all_levels = cmdl["--all-levels"];
   args.allow_repeated = cmdl["--allow-repeated"];
 
   return true;
@@ -245,6 +248,8 @@ int cmd_convert(int argc, char **argv)
   dew_converter_set_compression(converter.get(), args.compression);
   if (args.node_point_limit > 0)
     dew_converter_set_node_point_limit(converter.get(), args.node_point_limit);
+  if (args.all_levels)
+    dew_converter_set_lod_leave_out(converter.get(), 0);
   if (!drop_attributes(converter.get(), args.drop))
     return 1;
   dew_converter_add_data_file(converter.get(), input_str_buf.data(), int(input_str_buf.size()));

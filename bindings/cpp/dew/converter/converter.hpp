@@ -180,6 +180,11 @@ public:
   //  substantial size cost). Must be called before dew_converter_add_data_file.
   void set_lod_all_attributes(uint8_t all) const;
 
+  //  A LOD node that would keep more than `percent` of the points shown in its place below it is left out: it would
+  //  be nearly a copy of them. 50 by default. 0 stores every level, which readers from before this was possible
+  //  need. Has no effect on a dataset that exists. Must be called before dew_converter_add_data_file.
+  void set_lod_leave_out(uint8_t percent) const;
+
   //  Leave an attribute out of what is stored: the files' data for it is read and let go of. Call once for
   //  each; it applies to files added after the call, and a file that has no such attribute is taken as it
   //  is. Returns 0 and changes nothing for the position ("xyz"), which every point has to have.
@@ -384,6 +389,11 @@ inline void converter_t::set_tree_scale(double scale) const
 inline void converter_t::set_lod_all_attributes(uint8_t all) const
 {
   dew_converter_set_lod_all_attributes(_handle, all);
+}
+
+inline void converter_t::set_lod_leave_out(uint8_t percent) const
+{
+  dew_converter_set_lod_leave_out(_handle, percent);
 }
 
 inline uint8_t converter_t::drop_attribute(std::string_view name) const

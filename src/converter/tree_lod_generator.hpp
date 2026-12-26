@@ -63,8 +63,20 @@ struct lod_node_worker_data_t
   uint16_t id;
   uint16_t lod;
   input_data_id_t storage_name;
+  struct child_t
+  {
+    tree_id_t tree;
+    int level;
+    uint32_t skip;
+  };
+  std::vector<child_t> children;
+  // What the node is sampled from: its children's points, or for a child that is left out what is below that. Which
+  // it is, is known once the levels below are done (get_storage_info).
   std::vector<points_collection_t> child_data;
   std::vector<tree_id_t> child_trees;
+  uint64_t child_point_count = 0;
+  bool is_dataset_root = false;
+  bool left_out = false; // by the worker: no unit was written
   child_storage_map_t child_storage_info;
   point_count_t generated_point_count;
   morton::morton192_t generated_min;

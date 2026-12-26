@@ -77,11 +77,19 @@ public:
   // target proves final-able, merges its uncollapsed leaves on the thread pool, applies the
   // results on the tree loop (rewriting collections, releasing chunk references) and then calls
   // on_done exactly once -- synchronously when there is nothing to collapse.
-  void collapse_for_pass(const morton::morton192_t &target, std::function<void()> on_done);
+  //
+  // The leaves are a second copy of the chunks. With `commit` they are done in rounds, along the curve as the
+  // chunks are, and commit is called in between with what goes on once what the round let go of is free: the next
+  // is written there, and the file is not twice as large as it has to be. Without, all are done in one.
+  using continue_t = std::function<void()>;
+  void collapse_for_pass(const morton::morton192_t &target, std::function<void(continue_t &&)> commit, std::function<void()> on_done);
 
   void merge_worker(collapse_job_t &job); // pool thread
 
-  // The bytes the last pass let go of. They are free once a checkpoint has committed.
+  // Less than this let go of is not worth a checkpoint of its own.
+  static constexpr uint64_t worth_a_commit = 256u << 10;
+
+  // The bytes let go of since the last commit of the pass. They are free once a checkpoint has committed.
   uint64_t released_bytes() const
   {
     return _released_bytes;
@@ -90,6 +98,7 @@ public:
 private:
   void handle_worker_done();
   void apply_results();
+  void start_round();
 
   vio::event_loop_t &_event_loop;
   work_window_t &_work_window;
@@ -102,6 +111,11 @@ private:
   std::vector<collapse_job_t> _jobs;
   std::atomic<uint32_t> _completed = 0;
   std::function<void()> _on_done;
+  std::function<void(continue_t &&)> _commit;
+  // The jobs of the round, of all of the pass.
+  size_t _round_begin = 0;
+  size_t _round_end = 0;
+  uint64_t _round_points = 0;
   uint64_t _released_bytes = 0;
 };
 

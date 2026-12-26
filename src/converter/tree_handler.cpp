@@ -449,9 +449,6 @@ void tree_handler_t::fail_pass(dew_error_t &&error)
   insert_deferred_points();
 }
 
-// Less than this is not worth a checkpoint of its own.
-static constexpr uint64_t k_release_before_lod = 1u << 20;
-
 void tree_handler_t::handle_generate_lod(morton::morton192_t &&max, bool &&extension)
 {
   _passes_started++;
@@ -481,20 +478,24 @@ void tree_handler_t::handle_generate_lod(morton::morton192_t &&max, bool &&exten
   // Collapse first: leaves of trees this pass will finalize are already immutable, and the LOD
   // level-5 sampling below then reads the small per-node units instead of whole ingest chunks.
   // on_done runs on the tree loop.
-  _tree_collapse.collapse_for_pass(max, [this, max]() {
+  //
+  // What the collapse lets go of is free only once a checkpoint has committed without it. One is made on the way and
+  // before the LOD nodes are written, so that what comes next goes there: after the pass there is nothing more to
+  // write, and it would stay a hole in the file. An extension that is all or nothing commits only at its end.
+  std::function<void(std::function<void()> &&)> commit;
+  if (!(_pass_is_extension && _all_or_nothing.load(std::memory_order_acquire)))
+    commit = [this](std::function<void()> &&then) {
+      _after_checkpoint = std::move(then);
+      launch_serialize_chain();
+    };
+  _tree_collapse.collapse_for_pass(max, commit, [this, max, commit]() {
     const auto collapse_end = perf_stats_t::clock_t::now();
     _perf_stats.collapse_time_us.store(uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(collapse_end - _perf_stats.collapse_start).count()), std::memory_order_relaxed);
     _perf_stats.lod_start = collapse_end;
-    // What the collapse let go of is free only once a checkpoint has committed without it. Commit one now, so
-    // that the LOD nodes are written there: after the pass there is nothing more to write, and it would stay a
-    // hole in the file. An extension that is all or nothing commits only at its end.
-    if (_tree_collapse.released_bytes() < k_release_before_lod || (_pass_is_extension && _all_or_nothing.load(std::memory_order_acquire)))
-    {
+    if (commit && _tree_collapse.released_bytes() >= tree_collapse_runner_t::worth_a_commit)
+      commit([this, max] { _tree_lod_generator.generate_lods(_tree_registry.root, max); });
+    else
       _tree_lod_generator.generate_lods(_tree_registry.root, max);
-      return;
-    }
-    _after_checkpoint = [this, max] { _tree_lod_generator.generate_lods(_tree_registry.root, max); };
-    launch_serialize_chain();
   });
 }
 

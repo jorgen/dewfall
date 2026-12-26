@@ -357,6 +357,8 @@ void print_tree_detail(uint32_t tree_idx, const tree_t &tree)
                  ni, node_id, children, child_count, pc.point_count);
       if (!pc.data.empty())
         fmt::print(" ({} subset{})", pc.data.size(), pc.data.size() == 1 ? "" : "s");
+      else if (points_left_out(pc))
+        fmt::print(" (left out: nearly a copy of its children)");
       fmt::print("\n");
 
       for (size_t si = 0; si < pc.data.size(); si++)

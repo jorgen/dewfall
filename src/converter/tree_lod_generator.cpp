@@ -26,6 +26,7 @@
 #include "storage_handler.hpp"
 
 #include <atomic>
+#include <bit>
 #include <optional>
 #include <chrono>
 #include <cstdlib>
@@ -269,11 +270,10 @@ static void tree_get_work_items(tree_registry_t &tree_cache, storage_handler_t &
         // it is walked through, as the parent of its children, and dropped once they have been (is_below).
         if (!below && !node)
           continue;
-        // Node fully within already-LODed range AND has LOD data — skip but add to parent
-        if (node && node_max < already_lod_morton && data.point_count > 0 && data.data.size() == 1)
+        // Node fully within already-LODed range AND has LOD data, or is without on purpose — skip but add to parent
+        if (node && node_max < already_lod_morton && (points_left_out(data) || (data.point_count > 0 && data.data.size() == 1)))
         {
-          parent.child_data.push_back(data);
-          parent.child_trees.push_back(tree_id);
+          parent.children.push_back({tree_id, level, tree_skip});
           continue;
         }
       }
@@ -290,6 +290,7 @@ static void tree_get_work_items(tree_registry_t &tree_cache, storage_handler_t &
         this_node.id = tree->node_ids[level][tree_skip];
         this_node.lod = uint16_t(morton::morton_tree_level_to_lod(tree->magnitude, level));
         this_node.node_min = node_min;
+        this_node.is_dataset_root = level == 0 && tree_id.data == tree_cache.root.data;
         if (below)
           this_node.storage_name = data.data.front().input_id;
         this_node.generated_point_count.data = 0;
@@ -309,8 +310,7 @@ static void tree_get_work_items(tree_registry_t &tree_cache, storage_handler_t &
       }
       if (data.data.size())
       {
-        parent.child_data.push_back(data);
-        parent.child_trees.push_back(tree_id);
+        parent.children.push_back({tree_id, level, tree_skip});
       }
     }
 
@@ -910,7 +910,19 @@ void lod_worker_t::work()
     std::unique_ptr<uint8_t[]> morton_attribute_buffer;
     quantize_morton_remember_indecies(cache, data.node_min, data.child_data, data.child_storage_info, data.lod, random_offsets, generation_config.lod_adaptive_sampling != 0, morton_attribute_buffer, indecies, destination_header.morton_min,
                                       destination_header.morton_max);
-    attribute_buffers_initialize(lod_attrib_mapping.destination, buffers, uint32_t(indecies.size()), std::move(morton_attribute_buffer));
+    const uint32_t leave_out_percent = generation_config.lod_leave_out_percent;
+    if (leave_out_percent != 0 && !data.is_dataset_root && data.child_point_count > 0 && uint64_t(indecies.size()) * 100 > data.child_point_count * leave_out_percent)
+      data.left_out = true;
+    else
+      attribute_buffers_initialize(lod_attrib_mapping.destination, buffers, uint32_t(indecies.size()), std::move(morton_attribute_buffer));
+  }
+  if (data.left_out)
+  {
+    perf_stats_t &stats = lod_generator.stats();
+    stats.lod_workers.fetch_add(1, std::memory_order_relaxed);
+    stats.lod_worker_us.fetch_add(uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - worker_start).count()), std::memory_order_relaxed);
+    lod_generator.add_worker_done(batch, tree_index); // `this` can be gone after it, as after cache.write
+    return;
   }
 
   {
@@ -947,8 +959,39 @@ void lod_worker_t::work()
   stats.lod_worker_us.fetch_add(uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - worker_start).count()), std::memory_order_relaxed);
 }
 
-static void get_storage_info(tree_registry_t &tree_cache, lod_node_worker_data_t &node)
+static void add_child_points(tree_registry_t &tree_cache, storage_handler_t &cache, tree_id_t tree_id, int level, uint32_t skip, lod_node_worker_data_t &node) // NOLINT(*-no-recursion)
 {
+  // What an earlier pass left out can have trees below it that nothing has needed since the dataset was opened. If one
+  // cannot be read the registry has noted it, and nothing is committed.
+  const tree_t *tree = tree_get_or_load(tree_cache, cache, tree_id);
+  if (!tree)
+    return;
+  const auto &points = tree->data[level][skip];
+  const uint8_t children = tree->nodes[level][skip];
+  if (!points_left_out(points))
+  {
+    auto &added = node.child_data.emplace_back(points);
+    node.child_trees.push_back(tree_id);
+    node.child_point_count += points.point_count;
+    if (children)
+      for (auto &subset : added.data)
+        subset = points_subset_t(subset.input_id, offset_in_subset_t(~uint32_t(0)), point_count_t(0)); // all of the unit
+    return;
+  }
+  const uint32_t first = uint32_t(tree->skips[level][skip]);
+  for (uint32_t i = 0; i < uint32_t(std::popcount(children)); i++)
+  {
+    if (level == 4)
+      add_child_points(tree_cache, cache, tree->sub_trees[first + i], 0, 0, node);
+    else
+      add_child_points(tree_cache, cache, tree_id, level + 1, first + i, node);
+  }
+}
+
+static void get_storage_info(tree_registry_t &tree_cache, storage_handler_t &cache, lod_node_worker_data_t &node)
+{
+  for (const auto &child : node.children)
+    add_child_points(tree_cache, cache, child.tree, child.level, child.skip, node);
   for (int i = 0; i < int(node.child_data.size()); i++)
   {
     auto tree_id = node.child_trees[i];
@@ -981,7 +1024,7 @@ static void get_storage_info(tree_registry_t &tree_cache, lod_node_worker_data_t
 // Publish ONE tree's finished level into the tree. Per-tree rather than per-batch, which is what
 // lets trees progress independently -- the only thing the old whole-batch version shared across
 // trees was a linear cursor into node_ids, and that was an optimisation, not a dependency.
-static void adjust_tree_after_lod(tree_registry_t &tree_cache, lod_tree_worker_data_t &adjust_data, int level)
+static void adjust_tree_after_lod(tree_registry_t &tree_cache, storage_handler_t &cache, lod_tree_worker_data_t &adjust_data, int level)
 {
   if (adjust_data.nodes[level].empty())
     return;
@@ -1006,6 +1049,20 @@ static void adjust_tree_after_lod(tree_registry_t &tree_cache, lod_tree_worker_d
     assert(node_ids[tree_index] == current);
     auto &done_node = adjust_data.nodes[level][node_index];
     auto &points_collection = tree->data[level][tree_index];
+    if (done_node.left_out)
+    {
+      // A pass that is run again, after one that was interrupted, can find the unit of the first.
+      if (tree->storage_map.contains(done_node.storage_name))
+      {
+        auto [attributes_id, locations] = tree->storage_map.info(done_node.storage_name);
+        cache.note_blobs_freed(attributes_id, std::move(locations), uint32_t(points_collection.point_count), true);
+        tree->storage_map.dereference_discard(done_node.storage_name);
+      }
+      points_leave_out(points_collection);
+      tree_cache.has_left_out_nodes = true;
+      continue;
+    }
+    points_collection.min_lod = done_node.lod;
     points_collection.point_count = done_node.generated_point_count.data;
     points_collection.min = done_node.generated_min;
     points_collection.max = done_node.generated_max;
@@ -1034,7 +1091,7 @@ static bool advance_tree(const std::vector<float> &random_offsets, tree_lod_gene
   {
     if (batch.tree_completed[tree_index].load(std::memory_order_acquire) < batch.tree_in_flight[tree_index])
       return false; // this tree's level is still running; another tree may still make progress
-    adjust_tree_after_lod(tree_cache, tree, level);
+    adjust_tree_after_lod(tree_cache, cache_file, tree, level);
     batch.tree_workers[tree_index].clear();
     batch.tree_in_flight[tree_index] = 0;
     batch.tree_completed[tree_index].store(0, std::memory_order_relaxed);
@@ -1059,8 +1116,8 @@ static bool advance_tree(const std::vector<float> &random_offsets, tree_lod_gene
   workers.reserve(node_count);
   for (auto &node : tree.nodes[level])
   {
-    assert(!node.child_data.empty());
-    get_storage_info(tree_cache, node);
+    assert(!node.children.empty());
+    get_storage_info(tree_cache, cache_file, node);
     auto &lod_worker = workers.emplace_back(lod_generator, batch, tree_index, cache_file, attributes_configs, node, random_offsets);
     lod_worker.enqueue_lod(work_window);
   }

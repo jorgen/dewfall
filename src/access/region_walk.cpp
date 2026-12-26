@@ -162,6 +162,10 @@ void region_walk(const tree_registry_t &registry, const region_query_t &query, r
       if (descend && query.lod_mode == lod_mode_t::point_budget && out.total_points >= query.max_points)
         descend = false;
 
+      // Nearly a copy of what is below it, and left out: that is given in its place.
+      if (!descend && children != 0 && points_left_out(tree->data[level][size_t(pending.skip)]))
+        descend = true;
+
       if (!descend)
       {
         emit_node(registry, tree, level, pending.skip, pending.cell, pending.fully_inside, query, out);
