@@ -193,6 +193,21 @@ public:
   //  through the plane, to look at the same center from the other side.
   void flip_plane() const;
 
+  //  Slide over the plane so that `point` is seen at a place in the picture, in normalized device coordinates: -1 to 1 with y
+  //  up. Towards the horizon, where a small step on the picture is a very long one on the ground, it stops following.
+  void drag_point(const std::array<double, 3> & point, double x, double y) const;
+
+  //  Go towards `point`, or away from it, and keep it where it is in the picture. The plane stays at its height, unless the
+  //  camera goes below it: then it is put through the point.
+  void zoom_to(float normalized_zoom, const std::array<double, 3> & point) const;
+
+  //  Move the plane along its normal, and the camera with it. `distance` is in the units of the world.
+  void raise_plane(double distance) const;
+
+  //  Move the plane along its normal so that it goes through `point`. The picture stays as it is where the plane then is in
+  //  front of the camera; the camera moves with the plane otherwise.
+  void put_plane_through(const std::array<double, 3> & point) const;
+
   std::array<double, 3> get_up_axis() const;
 
   std::array<double, 3> get_center() const;
@@ -399,6 +414,26 @@ inline void arcball_t::set_view(const std::array<double, 3> & eye, const std::ar
 inline void arcball_t::flip_plane() const
 {
   dew_arcball_flip_plane(_handle);
+}
+
+inline void arcball_t::drag_point(const std::array<double, 3> & point, double x, double y) const
+{
+  dew_arcball_drag_point(_handle, point.data(), x, y);
+}
+
+inline void arcball_t::zoom_to(float normalized_zoom, const std::array<double, 3> & point) const
+{
+  dew_arcball_zoom_to(_handle, normalized_zoom, point.data());
+}
+
+inline void arcball_t::raise_plane(double distance) const
+{
+  dew_arcball_raise_plane(_handle, distance);
+}
+
+inline void arcball_t::put_plane_through(const std::array<double, 3> & point) const
+{
+  dew_arcball_put_plane_through(_handle, point.data());
 }
 
 inline std::array<double, 3> arcball_t::get_up_axis() const

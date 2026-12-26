@@ -165,8 +165,7 @@ constexpr float k_largest_point = 1.0f;
 // from what it last applied.
 struct settings_t
 {
-  // The camera's controller: an arcball, or else FPS.
-  bool arcball = true;
+  camera_mode_t mode = camera_mode_t::orbit;
   // Show the plane the arcball orbits in, and the controls that turn it.
   bool show_plane = false;
   // Turn the sky and the ground with the plane the arcball orbits in, rather than keep them on the up axis.
@@ -303,6 +302,18 @@ public:
   {
     _orbit_area = area;
   }
+  // Put the plane the camera moves over at the height of the point seen at a place in the scene's box, in fractions of
+  // it: at the next frame, as above.
+  void put_plane_at(double x, double y)
+  {
+    _plane_at = {x, y};
+  }
+  // Raise it, or lower it, and show it for as long as that goes on.
+  void raise_plane(double steps)
+  {
+    _view.raise_plane(steps);
+    _plane_shown_until = std::chrono::steady_clock::now() + 1s;
+  }
   [[nodiscard]] view_camera_t &view()
   {
     return _view;
@@ -393,6 +404,9 @@ public:
     apply_settings();
     if (const auto area = std::exchange(_orbit_area, std::nullopt); area && _applied.render_points)
       _view.orbit_points_in(*area, *_gl);
+    _view.update_map(_applied.render_points ? &*_gl : nullptr);
+    if (const auto at = std::exchange(_plane_at, std::nullopt); at && _applied.render_points && _view.put_plane_at(at->first, at->second, *_gl))
+      _plane_shown_until = std::chrono::steady_clock::now() + 1s;
     update_sky();
 
     if (auto center = _view.orbit_center())
@@ -405,7 +419,7 @@ public:
 
     _gl->inset_left = covered_left;
     _gl->draw(clear(int(clear::color) | int(clear::depth)), _size.width, _size.height);
-    if (_applied.show_plane)
+    if (_applied.show_plane || std::chrono::steady_clock::now() < _plane_shown_until)
       _view.draw_plane(*_gl);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
 
@@ -440,6 +454,13 @@ public:
     _framebuffer = _color = _depth = 0;
   }
 
+  void rise(int up)
+  {
+    if (_applied.mode == camera_mode_t::map)
+      raise_plane(up);
+    else
+      _view.walk(0, up, 0);
+  }
   void key_pressed(vui::key_t key)
   {
     switch (key)
@@ -461,22 +482,31 @@ public:
       _view.walk(1, 0, 0);
       break;
     case vui::key_t::q:
-      _view.walk(0, -1, 0);
+      rise(-1);
       break;
     case vui::key_t::e:
-      _view.walk(0, 1, 0);
+      rise(1);
       break;
     default:
       break;
     }
   }
 
-  // The pointer moved with a button held: dx and dy as fractions of the scene's box, y up.
-  void dragged(float dx, float dy, held_buttons_t held, vui::modifier_t modifiers)
+  // The pointer moved with a button held, between two places in the scene's box, in fractions of it.
+  void dragged(double from_x, double from_y, double to_x, double to_y, held_buttons_t held, vui::modifier_t modifiers)
   {
+    const float dx = float(to_x - from_x), dy = -float(to_y - from_y);
     const bool control = vui::has(modifiers, vui::modifier_t::control);
     const bool shift = vui::has(modifiers, vui::modifier_t::shift);
     const bool right_only = held.right && !held.left;
+    if (_applied.mode == camera_mode_t::map)
+    {
+      if (held.left)
+        _view.move_map(to_x, to_y);
+      else
+        _view.rotate(dx, dy);
+      return;
+    }
     if (right_only && shift)
       _view.dolly(dy);
     else if (right_only && control)
@@ -489,11 +519,17 @@ public:
       _view.rotate(dx, dy);
   }
 
-  // The wheel, in lines, positive away from the user.
-  void scrolled(double lines)
+  // The wheel, in lines, positive away from the user, at a place in the scene's box, in fractions of it.
+  void scrolled(double lines, double x, double y, vui::modifier_t modifiers)
   {
-    if (lines != 0)
+    if (lines == 0)
+      return;
+    if (_applied.mode != camera_mode_t::map)
       _view.zoom(-float(lines) / 30);
+    else if (vui::has(modifiers, vui::modifier_t::shift))
+      raise_plane(lines / 3);
+    else
+      _view.zoom_map(-float(lines) / 30, x, y);
   }
 
 private:
@@ -700,7 +736,13 @@ private:
     auto *source = _points.handle();
     if (wanted.up_axis != _applied.up_axis)
       _view.set_up_axis(wanted.up_axis);
-    _view.set_orbiting(wanted.arcball);
+    if (wanted.mode != _applied.mode)
+    {
+      _view.set_mode(wanted.mode);
+      // The plane goes to the ground that is seen, unless it was put somewhere already.
+      if (wanted.mode == camera_mode_t::map && !_view.fitted())
+        put_plane_at(0.5, 0.5);
+    }
     if (wanted.render_points != _applied.render_points)
     {
       if (wanted.render_points)
@@ -762,6 +804,8 @@ private:
   stats_t _stats;
   std::optional<request_t> _request;
   std::optional<area_t> _orbit_area;
+  std::optional<std::pair<double, double>> _plane_at;
+  std::chrono::steady_clock::time_point _plane_shown_until;
   std::string _url;
   std::string _connection;
   std::string _error;
@@ -1009,10 +1053,11 @@ public:
       view_camera_t &view = _viewer->view();
       rows.push_back(ui::label({.text = "Camera", .size = 17}));
       {
-        sized_t arcball = button(_arcball, {.label = "Orbit", .primary = now.arcball});
-        sized_t fps = button(_fps, {.label = "FPS", .primary = !now.arcball});
-        const int width = arcball.width + k_gap + fps.width;
-        rows.push_back(line("Mode", {width, ui::row_t{.gap = k_gap, .children = {std::move(arcball.node), std::move(fps.node)}}}, room));
+        sized_t orbit = button(_orbit, {.label = "Orbit", .primary = now.mode == camera_mode_t::orbit});
+        sized_t map = button(_map, {.label = "Map", .primary = now.mode == camera_mode_t::map});
+        sized_t fps = button(_fps, {.label = "FPS", .primary = now.mode == camera_mode_t::fps});
+        const int width = orbit.width + k_gap + map.width + k_gap + fps.width;
+        rows.push_back(line("Mode", {width, ui::row_t{.gap = k_gap, .children = {std::move(orbit.node), std::move(map.node), std::move(fps.node)}}}, room));
       }
       rows.push_back(line("Up axis", {label_width("+X") + 48, ui::mount(_up_axis, {.options = {k_up_axes.begin(), k_up_axes.end()}, .selected = now.up_axis})}, room));
       {
@@ -1020,7 +1065,14 @@ public:
         buttons.push_back(button(_reset_view, {.label = "Reset view"}));
         rows.push_back(flow(std::move(buttons), room));
       }
-      if (now.arcball)
+      if (now.mode == camera_mode_t::map)
+      {
+        std::vector<sized_t> buttons;
+        buttons.push_back(button(_lower, {.label = "Lower"}));
+        buttons.push_back(button(_raise, {.label = "Raise"}));
+        rows.push_back(under("Plane height", flow(std::move(buttons), room), fmt::format("{:.2f}", view.plane_height())));
+      }
+      if (now.mode != camera_mode_t::fps)
       {
         rows.push_back(ui::mount(_show_plane, {.label = "Camera plane", .checked = now.show_plane}));
         if (now.show_plane)
@@ -1041,8 +1093,9 @@ public:
           rows.push_back(ui::label({.text = std::move(about), .muted = true}));
         }
       }
-      rows.push_back(ui::label({.text = wrapped(now.arcball ? "Drag to orbit, right-drag to pan, ctrl+right to pan on the ground, shift+right to dolly, scroll to zoom."
-                                                            : "Drag to look around, ctrl+drag to roll, WASD or the arrow keys to move, Q and E to go down and up.",
+      rows.push_back(ui::label({.text = wrapped(now.mode == camera_mode_t::orbit ? "Drag to orbit, right-drag to pan, ctrl+right to pan on the ground, shift+right to dolly, scroll to zoom."
+                                                : now.mode == camera_mode_t::map ? "Drag to move the terrain under the pointer, right-drag to turn and tilt, scroll to go to what is under the pointer. Shift+scroll, or Q and E, to lower and raise the plane; double-click a point to put it there. WASD or the arrow keys to move."
+                                                                                 : "Drag to look around, ctrl+drag to roll, WASD or the arrow keys to move, Q and E to go down and up.",
                                                 wrap),
                                 .muted = true}));
 
@@ -1154,7 +1207,7 @@ public:
   {
     auto preset_sources = _presets | std::views::transform([](ui::button_t &button) -> ui::pressable_t & { return button.press; });
     auto preset_presses = ui::subscribe<ui::press_event_t>(preset_sources);
-    auto presses = ui::subscribe<ui::press_event_t>(_open_other.press, _browse.press, _open.press, _cancel.press, _arcball.press, _fps.press, _reset_view.press, _pick_area.press, _level.press, _flip.press);
+    auto presses = ui::subscribe<ui::press_event_t>(_open_other.press, _browse.press, _open.press, _cancel.press, _orbit.press, _map.press, _fps.press, _lower.press, _raise.press, _reset_view.press, _pick_area.press, _level.press, _flip.press);
     auto toggles = ui::subscribe<ui::toggle_event_t>(_show_plane.changed, _sky_follows_plane.changed, _render_points.changed, _limit_spacing.changed, _virtual_subnodes.changed, _bounding_boxes.changed, _debug_transitions.changed, _timings.changed);
     auto selections = ui::subscribe<ui::select_event_t>(_attribute.changed, _up_axis.changed);
     auto slides = ui::subscribe<slide_event_t>(_threshold.changed, _density.changed, _spacing.changed, _budget.changed, _memory_budget.changed, _upload_budget.changed, _in_flight.changed, _point_size.changed, _gap_fill.changed, _ground_height.changed);
@@ -1211,9 +1264,13 @@ public:
           _viewer->view().flip();
         else if (source == &_reset_view.press)
           _viewer->view().reset();
+        else if (source == &_lower.press)
+          _viewer->raise_plane(-1);
+        else if (source == &_raise.press)
+          _viewer->raise_plane(1);
         else
         {
-          wanted.arcball = source == &_arcball.press;
+          wanted.mode = source == &_orbit.press ? camera_mode_t::orbit : source == &_map.press ? camera_mode_t::map : camera_mode_t::fps;
           _viewer->picking = false;
         }
         break;
@@ -1326,7 +1383,7 @@ private:
   unsigned _generation = 0;
 
   std::array<ui::button_t, k_public_datasets.size()> _presets;
-  ui::button_t _open_other, _browse, _open, _cancel, _arcball, _fps, _reset_view, _pick_area, _level, _flip;
+  ui::button_t _open_other, _browse, _open, _cancel, _orbit, _map, _fps, _lower, _raise, _reset_view, _pick_area, _level, _flip;
   ui::line_edit_t _url_edit, _connection_edit;
   ui::checkbox_t _show_plane, _sky_follows_plane, _render_points, _limit_spacing, _virtual_subnodes, _bounding_boxes, _debug_transitions, _timings;
   ui::combobox_t _attribute, _up_axis;
@@ -1406,7 +1463,10 @@ public:
     {
       if (event->index() == 0)
       {
-        _viewer->scrolled(std::get<0>(*event).dy);
+        const auto &wheel = std::get<0>(*event);
+        const auto [x, y] = in_box(wheel.position);
+        // Some systems turn the wheel of a mouse sideways while shift is held.
+        _viewer->scrolled(wheel.dy != 0 || !vui::has(wheel.modifiers, vui::modifier_t::shift) ? wheel.dy : wheel.dx, x, y, wheel.modifiers);
         continue;
       }
       const auto &asked = std::get<1>(*event);
@@ -1461,6 +1521,8 @@ private:
           pick(last, button->pressed);
           continue;
         }
+        if (button->button == vui::button_t::left && _viewer->wanted.mode == camera_mode_t::map)
+          press_map(last, down);
         if (button->button == vui::button_t::left)
           held.left = down;
         else if (button->button == vui::button_t::middle)
@@ -1475,12 +1537,18 @@ private:
       else if (const auto *move = std::get_if<vui::pointer_move_event_t>(&*event))
       {
         const vui::point_t at = scope.to_logical(move->position);
+        // A press that moves is a drag, and no part of a double click.
+        if (_pressed_at && held.left && !close_by(at, _pressed_at->second))
+          _pressed_at.reset();
         const auto room = _scene.laid_out();
         if (_pick_from)
           _pick_to = in_scene(at);
         // As fractions of the scene's box, so a drag across all of it is 1 at any size and scale.
         if ((held.left || held.middle || held.right) && room.width > 0 && room.height > 0)
-          _viewer->dragged(float((at.x - last.x) / double(room.width)), -float((at.y - last.y) / double(room.height)), held, move->modifiers);
+        {
+          const auto from = in_box(last), to = in_box(at);
+          _viewer->dragged(from.first, from.second, to.first, to.second, held, move->modifiers);
+        }
         last = at;
       }
       else
@@ -1512,6 +1580,37 @@ private:
         _viewer->key_pressed(key.key);
       }
     }
+  }
+
+  static bool close_by(vui::point_t a, vui::point_t b)
+  {
+    return std::abs(a.x - b.x) < 5 && std::abs(a.y - b.y) < 5;
+  }
+
+  // The left button over the map: it takes hold of it, and two clicks put the plane there.
+  void press_map(vui::point_t at, bool down)
+  {
+    if (!down)
+    {
+      _viewer->view().release_map();
+      return;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    const auto [x, y] = in_box(at);
+    _viewer->view().press_map(x, y);
+    const bool twice = _pressed_at && now - _pressed_at->first < 400ms && close_by(at, _pressed_at->second);
+    _pressed_at = twice ? std::nullopt : std::optional(std::pair(now, at));
+    if (twice)
+      _viewer->put_plane_at(x, y);
+  }
+
+  // A place in the window in fractions of the scene's box, from its top left.
+  [[nodiscard]] std::pair<double, double> in_box(vui::point_t at) const
+  {
+    const auto room = _scene.laid_out();
+    if (room.width <= 0 || room.height <= 0)
+      return {0.5, 0.5};
+    return {(at.x - room.x) / double(room.width), (at.y - room.y) / double(room.height)};
   }
 
   // A place in the window as one in the scene's box, at its edge when it is outside of it.
@@ -1556,6 +1655,8 @@ private:
   // The area being picked, in the scene's box: from where the button went down to where the pointer is.
   std::optional<vui::point_t> _pick_from;
   vui::point_t _pick_to;
+  // The last press of the left button that can be the first of a double click.
+  std::optional<std::pair<std::chrono::steady_clock::time_point, vui::point_t>> _pressed_at;
   // The controls had the keyboard when the last frame was drawn.
   bool _typed = false;
 };

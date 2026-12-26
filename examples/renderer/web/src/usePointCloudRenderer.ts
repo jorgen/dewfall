@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import {
   loadDewRender,
   type Aabb,
+  type CameraMode,
   type CameraView,
   type Connection,
   type FrameTimings,
@@ -52,8 +53,8 @@ export const UP_AXES = ['+X', '-X', '+Y', '-Y', '+Z', '-Z'];
 
 /** Live view controls, the same ones the desktop app has. */
 export interface ViewControls {
-  /** Orbit a point, or else FPS. */
-  orbiting: boolean;
+  /** What a drag does: orbit a point, move over the plane, or look around. */
+  mode: CameraMode;
   /** Index into UP_AXES. */
   upAxis: number;
   /** Show the plane the camera orbits in, and the controls that turn it. */
@@ -94,7 +95,7 @@ export interface ViewControls {
 // Defaults match the C++ gl_renderer fields (point_world_size 0.05, gap_fill 1.5); the streaming
 // and memory values come from the device profile (mobile gets small budgets, desktop the historical ones).
 export const DEFAULT_CONTROLS: ViewControls = {
-  orbiting: true,
+  mode: 'orbit',
   upAxis: 4,
   showPlane: false,
   skyFollowsPlane: false,
@@ -127,7 +128,7 @@ const applySpacing = (r: Renderer, c: ViewControls) => r.setMinPointSpacing(c.li
 
 const APPLY: { [K in keyof ViewControls]: (r: Renderer, c: ViewControls) => void } = {
   upAxis: (r, c) => r.setUpAxis(c.upAxis),
-  orbiting: (r, c) => r.setOrbiting(c.orbiting),
+  mode: (r, c) => r.setCameraMode(c.mode),
   showPlane: (r, c) => r.setShowPlane(c.showPlane),
   skyFollowsPlane: (r, c) => r.setSkyFollowsPlane(c.skyFollowsPlane),
   groundHeight: (r, c) => r.setGroundHeight(c.groundHeight),
@@ -191,6 +192,7 @@ export interface RendererState {
   resetView: () => void;
   levelPlane: () => void;
   flipPlane: () => void;
+  raisePlane: (steps: number) => void;
   /** The next drag over the canvas picks an area rather than turning the camera. */
   picking: boolean;
   setPicking: (picking: boolean) => void;
@@ -200,6 +202,9 @@ export interface RendererState {
 
 // Wheel deltas differ by device/mode; normalize a notch to roughly this zoom step.
 const WHEEL_ZOOM_SCALE = 0.0015;
+
+// ... and to one step of the plane's height.
+const WHEEL_RAISE_SCALE = 0.01;
 
 const SMALLEST_PICK = 4;
 
@@ -380,6 +385,20 @@ export function usePointCloudRenderer(
         //     drag to move the arcball center. ---
         const cssSize = () => ({ w: canvas.clientWidth || 1, h: canvas.clientHeight || 1 });
 
+        const overMap = () => controlsRef.current.mode === 'map';
+        // A place in the window in fractions of the canvas, from its top left.
+        const onCanvas = (x: number, y: number): [number, number] => {
+          const { w, h } = cssSize();
+          const box = canvas.getBoundingClientRect();
+          return [(x - box.left) / w, (y - box.top) / h];
+        };
+        const holdMap = (x: number, y: number) => {
+          if (overMap()) r.cameraPressMap(...onCanvas(x, y));
+        };
+        // Where the last two presses of a mouse were, if they were let go of there: a double click is two that did not
+        // move, which the browser's own event is not.
+        let clicks: { x: number; y: number; moved: boolean }[] = [];
+
         // Single-pointer drag state — used by mouse/pen and by one-finger touch orbit.
         let dragging = false;
         let activeButton = 0;
@@ -390,10 +409,10 @@ export function usePointCloudRenderer(
         // Active touch points, keyed by pointerId (insertion order preserved so the first two drive a
         // gesture). `pinch` is the running reference (finger spacing + midpoint) while >=2 fingers are down.
         const touches = new Map<number, { x: number; y: number }>();
-        let pinch: { dist: number; midX: number; midY: number } | null = null;
+        let pinch: { dist: number; midX: number; midY: number; angle: number } | null = null;
         const twoFinger = () => {
           const [a, b] = [...touches.values()].slice(0, 2);
-          return { dist: Math.hypot(b.x - a.x, b.y - a.y), midX: (a.x + b.x) / 2, midY: (a.y + b.y) / 2 };
+          return { dist: Math.hypot(b.x - a.x, b.y - a.y), midX: (a.x + b.x) / 2, midY: (a.y + b.y) / 2, angle: Math.atan2(b.y - a.y, b.x - a.x) };
         };
         const beginOrbit = (id: number, x: number, y: number) => {
           dragging = true;
@@ -401,6 +420,7 @@ export function usePointCloudRenderer(
           activePointer = id;
           lastX = x;
           lastY = y;
+          holdMap(x, y);
         };
 
         let pick: { id: number; x: number; y: number } | null = null;
@@ -441,6 +461,7 @@ export function usePointCloudRenderer(
               dragging = false; // a second finger switches to the pinch/pan gesture
               activePointer = -1;
               pinch = twoFinger();
+              holdMap(pinch.midX, pinch.midY);
             }
             return;
           }
@@ -454,6 +475,10 @@ export function usePointCloudRenderer(
           lastX = e.clientX;
           lastY = e.clientY;
           canvas.setPointerCapture(e.pointerId);
+          if (activeButton === 0) {
+            clicks = [...clicks.slice(-1), { x: e.clientX, y: e.clientY, moved: false }];
+            holdMap(e.clientX, e.clientY);
+          }
         };
         const onPointerMove = (e: PointerEvent) => {
           if (pick) {
@@ -470,6 +495,15 @@ export function usePointCloudRenderer(
               // Spreading the fingers (dist grows) should zoom IN, and cameraZoom's negative arg shrinks
               // the orbit distance, so negate.
               const dDist = m.dist - pinch.dist;
+              if (overMap()) {
+                // The ground comes along with the fingers: apart, across and round.
+                if (dDist !== 0) r.cameraZoomAt(-dDist * WHEEL_ZOOM_SCALE, ...onCanvas(m.midX, m.midY));
+                r.cameraMoveMap(...onCanvas(m.midX, m.midY));
+                const turn = Math.atan2(Math.sin(m.angle - pinch.angle), Math.cos(m.angle - pinch.angle));
+                if (turn !== 0) r.cameraRotate(-turn / Math.PI, 0);
+                pinch = m;
+                return;
+              }
               if (dDist !== 0) r.cameraZoom(-dDist * WHEEL_ZOOM_SCALE);
               // Two-finger drag -> move the arcball center in the view plane (same normalization as pan).
               const dx = (m.midX - pinch.midX) / w;
@@ -477,7 +511,8 @@ export function usePointCloudRenderer(
               if (dx !== 0 || dy !== 0) r.cameraPan(dx, dy);
               pinch = m;
             } else if (dragging && e.pointerId === activePointer) {
-              r.cameraRotate((e.clientX - lastX) / w, (lastY - e.clientY) / h); // one finger orbits
+              if (overMap()) r.cameraMoveMap(...onCanvas(e.clientX, e.clientY));
+              else r.cameraRotate((e.clientX - lastX) / w, (lastY - e.clientY) / h); // one finger orbits
               lastX = e.clientX;
               lastY = e.clientY;
             }
@@ -488,6 +523,15 @@ export function usePointCloudRenderer(
           const dx = (e.clientX - lastX) / w;
           // Screen Y grows downward; negate so it matches the arcball's up-positive convention.
           const dy = (lastY - e.clientY) / h;
+          if (overMap()) {
+            const click = clicks[clicks.length - 1];
+            if (activeButton !== 0) r.cameraRotate(dx, dy);
+            else r.cameraMoveMap(...onCanvas(e.clientX, e.clientY));
+            if (click && Math.hypot(e.clientX - click.x, e.clientY - click.y) > 4) click.moved = true;
+            lastX = e.clientX;
+            lastY = e.clientY;
+            return;
+          }
           lastX = e.clientX;
           lastY = e.clientY;
           if (activeButton === 0) {
@@ -518,6 +562,7 @@ export function usePointCloudRenderer(
             touches.delete(e.pointerId);
             if (touches.size >= 2) {
               pinch = twoFinger(); // lost one of >2 fingers: re-anchor so the remaining pair doesn't jump
+              holdMap(pinch.midX, pinch.midY);
             } else if (touches.size === 1) {
               pinch = null;
               const [id, p] = [...touches.entries()][0];
@@ -526,6 +571,7 @@ export function usePointCloudRenderer(
               pinch = null;
               dragging = false;
               activePointer = -1;
+              r.cameraReleaseMap();
             }
             return;
           }
@@ -533,6 +579,7 @@ export function usePointCloudRenderer(
           if (e.pointerId !== activePointer) return;
           dragging = false;
           activePointer = -1;
+          r.cameraReleaseMap();
         };
         const onWheel = (e: WheelEvent) => {
           e.preventDefault();
@@ -540,7 +587,17 @@ export function usePointCloudRenderer(
           // positive scrolling down; a negative zoom arg shrinks the orbit distance, so the sign passes
           // straight through (scroll up => zoom in).
           const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? canvas.clientHeight || 600 : 1;
-          r.cameraZoom(e.deltaY * unit * WHEEL_ZOOM_SCALE);
+          if (!overMap()) {
+            r.cameraZoom(e.deltaY * unit * WHEEL_ZOOM_SCALE);
+          } else if (e.shiftKey) {
+            // Browsers turn the wheel sideways while shift is held.
+            r.raisePlane(-(e.deltaY || e.deltaX) * unit * WHEEL_RAISE_SCALE);
+          } else {
+            r.cameraZoomAt(e.deltaY * unit * WHEEL_ZOOM_SCALE, ...onCanvas(e.clientX, e.clientY));
+          }
+        };
+        const onDoubleClick = (e: MouseEvent) => {
+          if (overMap() && !pickingRef.current && clicks.every((click) => !click.moved)) r.putPlaneAt(...onCanvas(e.clientX, e.clientY));
         };
         const onContextMenu = (e: Event) => e.preventDefault();
         const onKeyDown = (e: KeyboardEvent) => {
@@ -551,9 +608,11 @@ export function usePointCloudRenderer(
             return;
           }
           const step = WALK_KEYS[key];
-          if (!step || controlsRef.current.orbiting) return;
+          const mode = controlsRef.current.mode;
+          if (!step || mode === 'orbit') return;
           e.preventDefault();
-          r.cameraWalk(...step);
+          if (mode === 'map' && step[1] !== 0) r.raisePlane(step[1]);
+          else r.cameraWalk(...step);
         };
 
         canvas.addEventListener('pointerdown', onPointerDown);
@@ -561,6 +620,7 @@ export function usePointCloudRenderer(
         canvas.addEventListener('pointerup', endPointer);
         canvas.addEventListener('pointercancel', endPointer);
         canvas.addEventListener('wheel', onWheel, { passive: false });
+        canvas.addEventListener('dblclick', onDoubleClick);
         canvas.addEventListener('contextmenu', onContextMenu);
         window.addEventListener('keydown', onKeyDown);
         cleanups.push(() => {
@@ -569,6 +629,7 @@ export function usePointCloudRenderer(
           canvas.removeEventListener('pointerup', endPointer);
           canvas.removeEventListener('pointercancel', endPointer);
           canvas.removeEventListener('wheel', onWheel);
+          canvas.removeEventListener('dblclick', onDoubleClick);
           canvas.removeEventListener('contextmenu', onContextMenu);
           window.removeEventListener('keydown', onKeyDown);
         });
@@ -622,7 +683,7 @@ export function usePointCloudRenderer(
     <K extends keyof ViewControls>(key: K, value: ViewControls[K]) => {
       controlsRef.current = { ...controlsRef.current, [key]: value };
       setControlsState(controlsRef.current);
-      if (key === 'orbiting' || key === 'showPlane') setPicking(false);
+      if (key === 'mode' || key === 'showPlane') setPicking(false);
       if (rendererRef.current) APPLY[key](rendererRef.current, controlsRef.current);
     },
     [setPicking],
@@ -652,6 +713,7 @@ export function usePointCloudRenderer(
   const resetView = useCallback(() => rendererRef.current?.resetView(), []);
   const levelPlane = useCallback(() => rendererRef.current?.levelPlane(), []);
   const flipPlane = useCallback(() => rendererRef.current?.flipPlane(), []);
+  const raisePlane = useCallback((steps: number) => rendererRef.current?.raisePlane(steps), []);
 
   return {
     status,
@@ -668,6 +730,7 @@ export function usePointCloudRenderer(
     resetView,
     levelPlane,
     flipPlane,
+    raisePlane,
     picking,
     setPicking,
     pickedRect,

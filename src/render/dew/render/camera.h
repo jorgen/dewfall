@@ -62,6 +62,17 @@ DEW_RENDER_EXPORT void dew_arcball_set_view(struct dew_arcball_t *arcball, const
 /* Turn the plane the camera orbits in over: its normal points the other way, and the eye moves to its mirror image
  * through the plane, to look at the same center from the other side. */
 DEW_RENDER_EXPORT void dew_arcball_flip_plane(struct dew_arcball_t *arcball);
+/* Slide over the plane so that `point` is seen at a place in the picture, in normalized device coordinates: -1 to 1 with y
+ * up. Towards the horizon, where a small step on the picture is a very long one on the ground, it stops following. */
+DEW_RENDER_EXPORT void dew_arcball_drag_point(struct dew_arcball_t *arcball, const double point[3], double x, double y);
+/* Go towards `point`, or away from it, and keep it where it is in the picture. The plane stays at its height, unless the
+ * camera goes below it: then it is put through the point. */
+DEW_RENDER_EXPORT void dew_arcball_zoom_to(struct dew_arcball_t *arcball, float normalized_zoom, const double point[3]);
+/* Move the plane along its normal, and the camera with it. `distance` is in the units of the world. */
+DEW_RENDER_EXPORT void dew_arcball_raise_plane(struct dew_arcball_t *arcball, double distance);
+/* Move the plane along its normal so that it goes through `point`. The picture stays as it is where the plane then is in
+ * front of the camera; the camera moves with the plane otherwise. */
+DEW_RENDER_EXPORT void dew_arcball_put_plane_through(struct dew_arcball_t *arcball, const double point[3]);
 DEW_RENDER_EXPORT void dew_arcball_get_up_axis(struct dew_arcball_t *arcball, double up[3]);
 DEW_RENDER_EXPORT void dew_arcball_get_center(struct dew_arcball_t *arcball, double center[3]);
 

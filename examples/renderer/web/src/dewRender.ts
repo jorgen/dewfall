@@ -21,12 +21,15 @@ export interface Aabb {
 
 export type Vec3 = [number, number, number];
 
+/** Around a point, over the plane, or looking around from where the camera stands. */
+export type CameraMode = 'orbit' | 'map' | 'fps';
+
 /**
- * Where the camera is and what it looks at. Orbiting, `target` is the center it orbits and `up` the normal of
- * the plane it orbits in; in FPS, `target` is a point straight ahead and `up` is up on the screen.
+ * Where the camera is and what it looks at. In orbit and map, `target` is the center it turns about and `up` the
+ * normal of the plane through it; in FPS, `target` is a point straight ahead and `up` is up on the screen.
  */
 export interface CameraView {
-  orbiting: boolean;
+  mode: CameraMode;
   eye: Vec3;
   target: Vec3;
   up: Vec3;
@@ -55,6 +58,8 @@ export interface MemoryStats {
 export interface OrbitPlane {
   /** Degrees off level. */
   tilt: number;
+  /** How far up it is at its center, along its normal, in the dataset's units. */
+  height: number;
   /** Why the last area gave no plane; empty when it did. */
   error: string;
   /** How many points the plane was fitted to; 0 when it was not fitted. */
@@ -100,10 +105,19 @@ export interface Renderer {
   cameraZoom(nz: number): void;
   /** Fit the dataset in the view again, along the up axis in use. */
   resetView(): void;
-  /** Move the FPS camera by whole steps along its own axes. Does nothing while orbiting. */
+  /** Move by whole steps: the FPS camera along its own axes, the map camera over the plane and up. */
   cameraWalk(right: number, up: number, back: number): void;
-  /** Orbit a point, or look around from where the camera stands (FPS). */
-  setOrbiting(orbiting: boolean): void;
+  setCameraMode(mode: CameraMode): void;
+  /** Take hold of what is seen at a place on the canvas, in fractions of it: it follows until it is let go of. */
+  cameraPressMap(x: number, y: number): void;
+  cameraMoveMap(x: number, y: number): void;
+  cameraReleaseMap(): void;
+  /** Go to what is seen at a place on the canvas, or to what is held. */
+  cameraZoomAt(nz: number, x: number, y: number): void;
+  /** Raise the plane and the camera over it, or lower them. */
+  raisePlane(steps: number): void;
+  /** Put the plane at the height of the point seen at a place on the canvas. */
+  putPlaneAt(x: number, y: number): void;
   getView(): CameraView;
   /** The eye is not at the target, and up has a length and does not point along the line between them. */
   setView(view: CameraView): void;

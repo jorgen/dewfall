@@ -1,4 +1,4 @@
-import type { CameraView, Connection, Vec3 } from './dewRender';
+import type { CameraMode, CameraView, Connection, Vec3 } from './dewRender';
 import { CONTROL_RANGES, UP_AXES, type ViewControls } from './usePointCloudRenderer';
 
 export interface LinkedView {
@@ -34,7 +34,7 @@ export function viewLink(
   if (withoutConnection) entries.push(['autoconnect', '0']);
   else entries.push(['connection', connection.connectionString]);
   entries.push(
-    ['mode', camera.orbiting ? 'orbit' : 'fps'],
+    ['mode', camera.mode],
     ['axis', String(controls.upAxis)],
     ['eye', triple(camera.eye, 12)],
     ['target', triple(camera.target, 12)],
@@ -87,8 +87,8 @@ export function linkedView(params: URLSearchParams): { view: LinkedView; ignored
   const set = <K extends keyof ViewControls>(key: K, value: ViewControls[K] | undefined) => {
     if (value !== undefined) controls[key] = value;
   };
-  const orbiting = read('mode', (text) => (text === 'orbit' ? true : text === 'fps' ? false : undefined));
-  set('orbiting', orbiting);
+  const mode = read('mode', (text) => (['orbit', 'map', 'fps'] as CameraMode[]).find((name) => name === text));
+  set('mode', mode);
   set(
     'upAxis',
     read('axis', (text) => (/^[0-9]$/.test(text) && Number(text) < UP_AXES.length ? Number(text) : undefined)),
@@ -116,7 +116,7 @@ export function linkedView(params: URLSearchParams): { view: LinkedView; ignored
   const given = (['eye', 'target', 'up'] as const).filter((_, at) => [eye, target, up][at] !== undefined);
   if (eye && target && up) {
     const ahead: Vec3 = [target[0] - eye[0], target[1] - eye[1], target[2] - eye[2]];
-    if (length(cross(ahead, up)) > 1e-9 * length(ahead) * length(up)) camera = { orbiting: orbiting ?? true, eye, target, up };
+    if (length(cross(ahead, up)) > 1e-9 * length(ahead) * length(up)) camera = { mode: mode ?? 'orbit', eye, target, up };
   }
   if (!camera) ignored.push(...given);
   return { view: { controls, attribute: params.get('attribute'), camera }, ignored };

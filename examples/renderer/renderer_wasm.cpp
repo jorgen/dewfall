@@ -30,6 +30,7 @@
 #include <vio/platform/wasm/event_loop_impl.h> // vio::wasm::pump / set_wake_hook
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <memory>
@@ -113,10 +114,17 @@ public:
     vio::wasm::pump();
     if (const auto area = std::exchange(_orbit_area, std::nullopt); area && _render_points)
       _view->orbit_points_in(*area, *_gl);
+    _view->update_map(_render_points ? &*_gl : nullptr);
+    if (const auto at = std::exchange(_plane_at, std::nullopt); at && _render_points && _view->put_plane_at(at->first, at->second, *_gl))
+      show_plane_a_while();
     update_overlays();
     _gl->draw(static_cast<clear>(int(clear::color) | int(clear::depth)), _width, _height);
-    if (_show_plane)
+    const bool plane_shows = emscripten_get_now() < _plane_shown_until;
+    if (_show_plane || plane_shows)
       _view->draw_plane(*_gl);
+    // Until it is gone again.
+    if (plane_shows && !_show_plane)
+      mark_dirty();
     // Rendering is dirty-driven: re-arm the next frame while a fade (node crossfade or LOD fade-in) is still
     // in progress, so it keeps animating with no camera input or IO in flight. Goes idle when animation ends.
     if (_cds && _render_points && dew_converter_data_source_is_animating(_cds))
@@ -396,9 +404,46 @@ public:
     _view->walk(right, up, back);
     mark_dirty();
   }
-  void setOrbiting(bool orbiting)
+  void setCameraMode(const std::string &name)
   {
-    _view->set_orbiting(orbiting);
+    const camera_mode_t mode = mode_of(name);
+    const bool changed = mode != _view->view().mode;
+    _view->set_mode(mode);
+    // The plane goes to the ground that is seen, unless it was put somewhere already.
+    if (changed && mode == camera_mode_t::map && !_view->fitted())
+      _plane_at = {0.5, 0.5};
+    mark_dirty();
+  }
+  // The map is taken hold of, and let go of, at places on the canvas in fractions of it from its top left.
+  void cameraPressMap(double x, double y)
+  {
+    _view->press_map(x, y);
+    mark_dirty();
+  }
+  void cameraMoveMap(double x, double y)
+  {
+    _view->move_map(x, y);
+    mark_dirty();
+  }
+  void cameraReleaseMap()
+  {
+    _view->release_map();
+    mark_dirty();
+  }
+  void cameraZoomAt(float nz, double x, double y)
+  {
+    _view->zoom_map(nz, x, y);
+    mark_dirty();
+  }
+  void raisePlane(double steps)
+  {
+    _view->raise_plane(steps);
+    show_plane_a_while();
+    mark_dirty();
+  }
+  void putPlaneAt(double x, double y)
+  {
+    _plane_at = {x, y};
     mark_dirty();
   }
   val getView()
@@ -412,7 +457,7 @@ public:
       return out;
     };
     val out = val::object();
-    out.set("orbiting", view.orbiting);
+    out.set("mode", std::string(k_mode_names[size_t(view.mode)]));
     out.set("eye", triple(view.eye));
     out.set("target", triple(view.target));
     out.set("up", triple(view.up));
@@ -427,7 +472,7 @@ public:
         out[n] = from[name][n].as<double>();
       return out;
     };
-    _view->set_view({from["orbiting"].as<bool>(), triple("eye"), triple("target"), triple("up")});
+    _view->set_view({mode_of(from["mode"].as<std::string>()), triple("eye"), triple("target"), triple("up")});
     mark_dirty();
   }
   void setUpAxis(int axis)
@@ -471,6 +516,7 @@ public:
   {
     val out = val::object();
     out.set("tilt", _view->tilt());
+    out.set("height", _view->plane_height());
     out.set("error", _view->orbit_error());
     out.set("points", _view->fitted() ? double(_view->fitted()->used) : 0.0);
     out.set("spread", _view->fitted() ? _view->fitted()->spread : 0.0);
@@ -479,6 +525,17 @@ public:
 
 private:
   friend renderer_wasm_t *create_renderer(std::string, std::string, std::string);
+
+  static constexpr std::array<const char *, 3> k_mode_names = {"orbit", "map", "fps"}; // as camera_mode_t has them
+  static camera_mode_t mode_of(const std::string &name)
+  {
+    const auto at = std::find(k_mode_names.begin(), k_mode_names.end(), name);
+    return at == k_mode_names.end() ? camera_mode_t::orbit : camera_mode_t(at - k_mode_names.begin());
+  }
+  void show_plane_a_while()
+  {
+    _plane_shown_until = emscripten_get_now() + 1000.0;
+  }
 
   void mark_dirty()
   {
@@ -554,6 +611,8 @@ private:
   // What the environment was told last.
   std::optional<sky_t> _sky;
   std::optional<area_t> _orbit_area;
+  std::optional<std::pair<double, double>> _plane_at;
+  double _plane_shown_until = 0; // as emscripten_get_now() has it
   int _frames = 0;
   long _frames_per_second = 0;
   double _counted_from = emscripten_get_now();
@@ -672,7 +731,13 @@ EMSCRIPTEN_BINDINGS(dew_render)
     .function("cameraPanGround", &renderer_wasm_t::cameraPanGround)
     .function("resetView", &renderer_wasm_t::resetView)
     .function("cameraWalk", &renderer_wasm_t::cameraWalk)
-    .function("setOrbiting", &renderer_wasm_t::setOrbiting)
+    .function("setCameraMode", &renderer_wasm_t::setCameraMode)
+    .function("cameraPressMap", &renderer_wasm_t::cameraPressMap)
+    .function("cameraMoveMap", &renderer_wasm_t::cameraMoveMap)
+    .function("cameraReleaseMap", &renderer_wasm_t::cameraReleaseMap)
+    .function("cameraZoomAt", &renderer_wasm_t::cameraZoomAt)
+    .function("raisePlane", &renderer_wasm_t::raisePlane)
+    .function("putPlaneAt", &renderer_wasm_t::putPlaneAt)
     .function("getView", &renderer_wasm_t::getView)
     .function("setView", &renderer_wasm_t::setView)
     .function("setUpAxis", &renderer_wasm_t::setUpAxis)

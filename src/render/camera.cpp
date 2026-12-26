@@ -21,7 +21,9 @@
 
 #include "glm_include.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <optional>
 
 #include <fmt/printf.h>
 
@@ -367,6 +369,89 @@ void dew_arcball_flip_plane(struct dew_arcball_t *arcball)
   arcball->camera->view = glm::lookAt(eye, center, mirrored(glm::dvec3(world[1])));
   const glm::dvec3 flipped = -normal;
   dew_arcball_set_plane(arcball, glm::value_ptr(center), glm::value_ptr(flipped));
+}
+
+// How far ahead of the eye the camera sees a plane through `point`; nothing where it does not.
+static std::optional<double> arcball_ahead(const dew_arcball_t *arcball, const glm::dvec3 &eye, const glm::dvec3 &point)
+{
+  const glm::dvec3 up = glm::normalize(arcball->up);
+  const glm::dvec3 forward = arcball_forward_dir(arcball->yaw, arcball->pitch, arcball->up);
+  const double ahead = glm::dot(point - eye, up) / glm::dot(forward, up);
+  constexpr double nearest = 0.01;
+  if (!(ahead > nearest) || !std::isfinite(ahead))
+    return std::nullopt;
+  return ahead;
+}
+
+void dew_arcball_drag_point(struct dew_arcball_t *arcball, const double point[3], double x, double y)
+{
+  const glm::dmat4 world = glm::inverse(arcball->camera->view);
+  const auto &projection = arcball->camera->projection;
+  const glm::dvec3 up = glm::normalize(arcball->up);
+  const glm::dvec3 eye(world[3]);
+  const glm::dvec3 held = glm::make_vec3(point);
+  const double height = glm::dot(eye - held, up);
+  const glm::dvec3 ray = glm::normalize(glm::dvec3(world * glm::dvec4(x / projection[0][0], y / projection[1][1], -1.0, 0.0)));
+  const glm::dvec3 along = ray - up * glm::dot(ray, up);
+  if (!(height > 0.0) || !(glm::length(along) > 0.0))
+    return;
+  // A step on the picture is four times as long on the ground here as in the middle.
+  const double lowest = std::abs(std::sin(arcball->pitch)) * 0.5;
+  const double down = std::max(-glm::dot(ray, up), std::max(lowest, 1e-3));
+  const glm::dvec3 seen = eye - up * height + glm::normalize(along) * (height * std::sqrt(std::max(1.0 - down * down, 0.0)) / down);
+  const glm::dvec3 by = held - seen;
+  arcball->center += by - up * glm::dot(by, up);
+  arcball_update_view(arcball);
+}
+
+void dew_arcball_zoom_to(struct dew_arcball_t *arcball, float normalized_zoom, const double point[3])
+{
+  const glm::dvec3 up = glm::normalize(arcball->up);
+  const glm::dvec3 to = glm::make_vec3(point);
+  const glm::dvec3 from(glm::inverse(arcball->camera->view)[3]);
+  const double factor = std::clamp(1.0 + double(normalized_zoom), 0.1, 10.0);
+  constexpr double nearest = 0.01;
+  if (glm::length(from - to) * factor < nearest)
+    return;
+  const glm::dvec3 eye = to + (from - to) * factor;
+  auto ahead = arcball_ahead(arcball, eye, arcball->center);
+  if (!ahead || std::abs(glm::dot(eye - arcball->center, up)) < 0.1 * std::abs(glm::dot(eye - to, up)))
+    if (const auto through = arcball_ahead(arcball, eye, to))
+      ahead = through;
+  if (ahead)
+  {
+    arcball->center = eye + arcball_forward_dir(arcball->yaw, arcball->pitch, arcball->up) * *ahead;
+    arcball->distance = *ahead;
+  }
+  else
+  {
+    arcball->center = to + (arcball->center - to) * factor;
+    arcball->distance *= factor;
+  }
+  arcball_update_view(arcball);
+}
+
+void dew_arcball_raise_plane(struct dew_arcball_t *arcball, double distance)
+{
+  arcball->center += glm::normalize(arcball->up) * distance;
+  arcball_update_view(arcball);
+}
+
+void dew_arcball_put_plane_through(struct dew_arcball_t *arcball, const double point[3])
+{
+  const glm::dvec3 up = glm::normalize(arcball->up);
+  const double height = glm::dot(glm::dvec3(glm::make_vec3(point)) - arcball->center, up);
+  const glm::dvec3 forward = arcball_forward_dir(arcball->yaw, arcball->pitch, arcball->up);
+  // The center goes along the line of sight to where the plane is to be.
+  const double distance = arcball->distance + height / glm::dot(forward, up);
+  if (!(distance > arcball->distance * 0.01) || !(distance < arcball->distance * 100.0))
+  {
+    dew_arcball_raise_plane(arcball, height);
+    return;
+  }
+  arcball->center += forward * (distance - arcball->distance);
+  arcball->distance = distance;
+  arcball_update_view(arcball);
 }
 
 void dew_arcball_get_up_axis(struct dew_arcball_t *arcball, double up[3])

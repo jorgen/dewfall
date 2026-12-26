@@ -426,3 +426,140 @@ TEST_CASE("dew_camera_get_forward")
   REQUIRE(forward[1] == approx_abs(0.0, MARGIN));
   REQUIRE(forward[2] == approx_abs(-1.0, MARGIN));
 }
+
+namespace
+{
+// Over a tilted plane, looking down at it from the side.
+struct over_a_plane_t
+{
+  unique_camera camera{dew_camera_create()};
+  double center[3] = {500, -200, 30};
+  double up[3] = {0.1, -0.2, 0.97};
+  unique_arcball arcball;
+
+  over_a_plane_t()
+  {
+    dew_camera_set_perspective(camera.get(), 0.8, 1600, 900, 0.1, 100000);
+    const double eye[3] = {480, -290, 90};
+    dew_camera_look_at(camera.get(), eye, center, up);
+    arcball.reset(dew_arcball_create(camera.get(), center));
+    dew_arcball_set_view(arcball.get(), eye, center, up);
+  }
+  // Where the picture has a place in the world.
+  [[nodiscard]] glm::dvec2 seen(const glm::dvec3 &at) const
+  {
+    const glm::dvec4 clip = camera->projection * camera->view * glm::dvec4(at, 1.0);
+    return {clip.x / clip.w, clip.y / clip.w};
+  }
+  [[nodiscard]] double off_plane(const glm::dvec3 &at) const
+  {
+    return glm::dot(at - glm::dvec3(center[0], center[1], center[2]), glm::normalize(glm::dvec3(up[0], up[1], up[2])));
+  }
+  // A place on the plane that is off its center.
+  [[nodiscard]] glm::dvec3 on_plane(double a, double b) const
+  {
+    const glm::dvec3 n = glm::normalize(glm::dvec3(up[0], up[1], up[2]));
+    const glm::dvec3 u = glm::normalize(glm::cross(n, glm::dvec3(1, 0, 0)));
+    return glm::dvec3(center[0], center[1], center[2]) + u * a + glm::cross(n, u) * b;
+  }
+};
+} // namespace
+
+TEST_CASE("arcball: a drag has the point that was taken hold of under the pointer")
+{
+  const over_a_plane_t scene;
+  const double distance = scene.arcball->distance, yaw = scene.arcball->yaw, pitch = scene.arcball->pitch;
+  // Off the plane, as terrain is.
+  const glm::dvec3 held = scene.on_plane(12, -20) + glm::normalize(glm::dvec3(scene.up[0], scene.up[1], scene.up[2])) * 8.0;
+  glm::dvec2 pointer(0);
+  for (int i = 0; i < 2000; i++)
+  {
+    pointer = {0.7 * std::sin(i * 0.05), 0.5 * std::cos(i * 0.03) - 0.3};
+    dew_arcball_drag_point(scene.arcball.get(), &held.x, pointer.x, pointer.y);
+  }
+  CHECK(scene.seen(held).x == approx_abs(pointer.x, MARGIN));
+  CHECK(scene.seen(held).y == approx_abs(pointer.y, MARGIN));
+  CHECK(scene.off_plane(scene.arcball->center) == approx_abs(0.0, MARGIN));
+  CHECK(scene.arcball->distance == approx_abs(distance, MARGIN));
+  CHECK(scene.arcball->yaw == approx_abs(yaw, MARGIN));
+  CHECK(scene.arcball->pitch == approx_abs(pitch, MARGIN));
+}
+
+TEST_CASE("arcball: no small step of a drag is a long one on the ground, at the horizon and above it either")
+{
+  const over_a_plane_t scene;
+  dew_arcball_rotate(scene.arcball.get(), 0.0f, float((-0.15 - scene.arcball->pitch) / M_PI), 0.0f);
+  const glm::dvec3 held = scene.arcball->center;
+  const double step = 0.002;
+  const auto moved = [&](double y) {
+    const glm::dvec3 before = scene.arcball->center;
+    dew_arcball_drag_point(scene.arcball.get(), &held.x, 0.1, y);
+    return glm::length(scene.arcball->center - before);
+  };
+  moved(0.0);
+  const double in_the_middle = moved(step);
+  double longest = 0.0;
+  for (double y = 2 * step; y < 1.0; y += step)
+    longest = std::max(longest, moved(y));
+  CHECK(in_the_middle > 0.0);
+  CHECK(longest < in_the_middle * 5.0);
+  // And it is back where it was when the pointer is.
+  moved(0.0);
+  CHECK(scene.seen(held).x == approx_abs(0.1, MARGIN));
+  CHECK(scene.seen(held).y == approx_abs(0.0, MARGIN));
+}
+
+TEST_CASE("arcball: a zoom goes to the point, which stays where it is seen, and the plane keeps its height")
+{
+  const over_a_plane_t scene;
+  const glm::dvec3 up = glm::normalize(glm::dvec3(scene.up[0], scene.up[1], scene.up[2]));
+  const auto eye = [&] { return glm::dvec3(glm::inverse(scene.camera->view)[3]); };
+  const glm::dvec3 above = scene.on_plane(-15, 25) + up * 6.0;
+  const glm::dvec2 pointer = scene.seen(above);
+  double off = glm::length(eye() - above);
+  for (const float by : {-0.3f, -0.2f, 0.4f, -0.5f, 3.0f})
+  {
+    dew_arcball_zoom_to(scene.arcball.get(), by, &above.x);
+    off *= 1.0 + double(by);
+    CHECK(glm::length(eye() - above) == approx_abs(off, 1e-3));
+    CHECK(scene.seen(above).x == approx_abs(pointer.x, MARGIN));
+    CHECK(scene.seen(above).y == approx_abs(pointer.y, MARGIN));
+    CHECK(scene.off_plane(scene.arcball->center) == approx_abs(0.0, MARGIN));
+  }
+  // To one below the plane, the plane goes along once the camera is through it.
+  const glm::dvec3 below = scene.on_plane(5, 5) - up * 40.0;
+  const glm::dvec2 at = scene.seen(below);
+  for (int i = 0; i < 60; i++)
+    dew_arcball_zoom_to(scene.arcball.get(), -0.2f, &below.x);
+  CHECK(glm::length(eye() - below) < 0.1);
+  CHECK(glm::length(eye() - below) >= 0.01);
+  CHECK(scene.seen(below).x == approx_abs(at.x, 1e-3));
+  CHECK(scene.seen(below).y == approx_abs(at.y, 1e-3));
+  CHECK(scene.off_plane(scene.arcball->center) == approx_abs(-40.0, 0.1));
+  CHECK(scene.arcball->distance > 0.0);
+}
+
+TEST_CASE("arcball: the plane is raised with the camera, or put through a point with the picture as it was")
+{
+  const over_a_plane_t scene;
+  const auto eye = [&] { return glm::dvec3(glm::inverse(scene.camera->view)[3]); };
+  const glm::dvec3 before = eye();
+  dew_arcball_raise_plane(scene.arcball.get(), 7.0);
+  CHECK(scene.off_plane(scene.arcball->center) == approx_abs(7.0, MARGIN));
+  CHECK(scene.off_plane(eye()) == approx_abs(scene.off_plane(before) + 7.0, MARGIN));
+
+  const auto through = [&](double height) {
+    const glm::dvec3 point = scene.on_plane(40, 10) + glm::normalize(glm::dvec3(scene.up[0], scene.up[1], scene.up[2])) * height;
+    dew_arcball_put_plane_through(scene.arcball.get(), &point.x);
+  };
+  const glm::dmat4 view = scene.camera->view;
+  through(-12.0);
+  CHECK(scene.off_plane(scene.arcball->center) == approx_abs(-12.0, MARGIN));
+  for (int c = 0; c < 4; c++)
+    for (int r = 0; r < 4; r++)
+      CHECK(scene.camera->view[c][r] == approx_abs(view[c][r], MARGIN));
+  // Above the camera: it goes up with the plane.
+  through(500.0);
+  CHECK(scene.off_plane(scene.arcball->center) == approx_abs(500.0, MARGIN));
+  CHECK(scene.off_plane(eye()) > 500.0);
+}

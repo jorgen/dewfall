@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import type { Connection, FrameTimings } from './dewRender';
+import type { CameraMode, Connection, FrameTimings } from './dewRender';
 import { viewLink } from './shareLink';
 import {
   CONTROL_RANGES,
@@ -110,6 +110,24 @@ function timingLines(t: FrameTimings, transitions: boolean): string {
   return rows.map(([name, value]) => `${`${name}:`.padEnd(17)}${value}`).join('\n');
 }
 
+const MODES: { mode: CameraMode; name: string; hint: string }[] = [
+  {
+    mode: 'orbit',
+    name: 'Orbit',
+    hint: 'Drag to orbit, right-drag to pan, ctrl+right to pan on the ground, shift+right to dolly, scroll to zoom. One finger orbits, two pinch to zoom and drag to pan.',
+  },
+  {
+    mode: 'map',
+    name: 'Map',
+    hint: 'Drag to move the terrain under the pointer, right-drag to turn and tilt, scroll to go to what is under the pointer. Shift+scroll, or Q and E, to lower and raise the plane; double-click a point to put it there. WASD or the arrow keys to move. One finger moves, two pinch to zoom and twist to turn.',
+  },
+  {
+    mode: 'fps',
+    name: 'FPS',
+    hint: 'Drag to look around, ctrl+drag to roll, WASD or the arrow keys to move, Q and E to go down and up.',
+  },
+];
+
 function LinkToView({ renderer, connection }: { renderer: RendererState; connection: Connection }) {
   const [made, setMade] = useState<{ url: string; copied: boolean; withoutConnection: boolean } | null>(null);
   const make = async () => {
@@ -180,22 +198,17 @@ export function Controls({ renderer, connection }: { renderer: RendererState; co
         <h2>Camera</h2>
         <span className="ctl__label">Mode</span>
         <div className="controls__buttons" role="group" aria-label="Mode">
-          <button
-            type="button"
-            className={controls.orbiting ? 'btn' : 'btn btn--ghost'}
-            aria-pressed={controls.orbiting}
-            onClick={() => setControl('orbiting', true)}
-          >
-            Orbit
-          </button>
-          <button
-            type="button"
-            className={controls.orbiting ? 'btn btn--ghost' : 'btn'}
-            aria-pressed={!controls.orbiting}
-            onClick={() => setControl('orbiting', false)}
-          >
-            FPS
-          </button>
+          {MODES.map(({ mode, name }) => (
+            <button
+              key={mode}
+              type="button"
+              className={controls.mode === mode ? 'btn' : 'btn btn--ghost'}
+              aria-pressed={controls.mode === mode}
+              onClick={() => setControl('mode', mode)}
+            >
+              {name}
+            </button>
+          ))}
         </div>
         <label className="ctl">
           <span className="ctl__label">Up axis</span>
@@ -208,8 +221,21 @@ export function Controls({ renderer, connection }: { renderer: RendererState; co
           </select>
         </label>
         <LinkToView renderer={renderer} connection={connection} />
-        {controls.orbiting && <Checkbox label="Camera plane" {...check('showPlane')} />}
-        {controls.orbiting && controls.showPlane && (
+        {controls.mode === 'map' && (
+          <>
+            <span className="ctl__label">Plane height: {plane ? plane.height.toFixed(2) : ''}</span>
+            <div className="controls__buttons">
+              <button type="button" className="btn btn--ghost" onClick={() => renderer.raisePlane(-1)}>
+                Lower
+              </button>
+              <button type="button" className="btn btn--ghost" onClick={() => renderer.raisePlane(1)}>
+                Raise
+              </button>
+            </div>
+          </>
+        )}
+        {controls.mode !== 'fps' && <Checkbox label="Camera plane" {...check('showPlane')} />}
+        {controls.mode !== 'fps' && controls.showPlane && (
           <>
             <div className="controls__buttons">
               <button
@@ -247,9 +273,7 @@ export function Controls({ renderer, connection }: { renderer: RendererState; co
           </>
         )}
         <p className="controls__hint">
-          {controls.orbiting
-            ? 'Drag to orbit, right-drag to pan, ctrl+right to pan on the ground, shift+right to dolly, scroll to zoom. One finger orbits, two pinch to zoom and drag to pan.'
-            : 'Drag to look around, ctrl+drag to roll, WASD or the arrow keys to move, Q and E to go down and up.'}
+          {MODES.find(({ mode }) => mode === controls.mode)?.hint}
         </p>
       </section>
 

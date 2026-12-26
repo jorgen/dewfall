@@ -61,7 +61,7 @@ The link adds these to the query above:
 
 | Parameter | Meaning |
 | --- | --- |
-| `mode` | `orbit` or `fps` |
+| `mode` | `orbit`, `map` or `fps` |
 | `axis` | the up axis, counted from 0 in the order of the list: `+X`, `-X`, `+Y`, `-Y`, `+Z`, `-Z` |
 | `eye`, `target`, `up` | three numbers each, in the dataset's units: where the camera is, the point it orbits (in FPS, a point straight ahead), and the normal of the plane it orbits in (in FPS, up on the screen) |
 | `plane`, `sky`, `points`, `virtual`, `boxes` | `1` or `0`: Camera plane, Sky follows the plane, Render points, Virtual subnodes, Show bounding boxes |
@@ -76,18 +76,25 @@ A parameter that cannot be read is left out of the view and named above the cont
 
 The panel has the same view controls as the desktop viewer (`renderer_example`), under the same names.
 
-| Input | Orbit | FPS |
-| --- | --- | --- |
-| drag | orbit | look around |
-| ctrl + drag | | roll |
-| right-drag or middle-drag | pan | |
-| ctrl + right-drag | pan on the ground | |
-| shift + right-drag | dolly | |
-| scroll | zoom | |
-| one finger | orbit | look around |
-| two fingers | pinch to zoom, drag to pan | |
-| W A S D, arrow keys | | move |
-| Q, E | | move down, up |
+| Input | Orbit | Map | FPS |
+| --- | --- | --- | --- |
+| drag | orbit | move over the plane | look around |
+| ctrl + drag | | | roll |
+| right-drag or middle-drag | pan | turn and tilt | |
+| ctrl + right-drag | pan on the ground | | |
+| shift + right-drag | dolly | | |
+| scroll | zoom | zoom in on the pointer | |
+| shift + scroll | | raise, lower the plane | |
+| double-click | | put the plane at that point | |
+| one finger | orbit | move over the plane | look around |
+| two fingers | pinch to zoom, drag to pan | pinch to zoom, drag to move, twist to turn | |
+| W A S D, arrow keys | | move over the plane | move |
+| Q, E | | lower, raise the plane | move down, up |
+
+**Map** moves over the camera plane. A drag takes hold of the terrain under the pointer, and a zoom goes to it; where no
+points are seen it is the plane, and where that is not seen either a zoom goes to the anchor. The plane keeps its height,
+which is what the camera turns about: choosing Map puts it at the terrain in the middle of the picture, and it shows for a
+moment whenever it is moved.
 
 With **Camera plane** on, **Select area** takes the next drag as a rectangle and orbits in the average plane of
 the points in it. Escape calls it off. **Sky follows the plane** turns the sky and the ground grid with the plane
