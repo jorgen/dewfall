@@ -1,4 +1,4 @@
-// The OpenGL viewer: one window on the vio event loop, drawn by vui's toolkit (vui::ui), with the
+// The OpenGL viewer: one window on the vio event loop, drawn by vui's toolkit, with the
 // scene in all of it and the controls in a drawer over its left edge (ui::drawer_t), which a
 // button shuts and opens and whose edge is dragged to make it wider or narrower.
 //
@@ -61,7 +61,7 @@
 
 namespace
 {
-namespace ui = vui::ui;
+namespace ui = vui;
 using namespace std::chrono_literals;
 
 // Dataset selection. A dataset is either a local .dew file (a bare path or file://) or a cloud object
@@ -1205,7 +1205,7 @@ public:
 
   ui::behaviour_t behave(ui::scope_t &scope)
   {
-    auto preset_sources = _presets | std::views::transform([](ui::button_t &button) -> ui::pressable_t & { return button.press; });
+    auto preset_sources = _presets | std::views::transform([](ui::button_t &button) -> ui::input_source_t & { return button.press; });
     auto preset_presses = ui::subscribe<ui::press_event_t>(preset_sources);
     auto presses = ui::subscribe<ui::press_event_t>(_open_other.press, _browse.press, _open.press, _cancel.press, _orbit.press, _map.press, _fps.press, _lower.press, _raise.press, _reset_view.press, _pick_area.press, _level.press, _flip.press);
     auto toggles = ui::subscribe<ui::toggle_event_t>(_show_plane.changed, _sky_follows_plane.changed, _render_points.changed, _limit_spacing.changed, _virtual_subnodes.changed, _bounding_boxes.changed, _debug_transitions.changed, _timings.changed);
@@ -1516,22 +1516,22 @@ private:
         // drawer. A release counts wherever it happens.
         const bool down = button->pressed && _scene.hovered();
         last = scope.to_logical(button->position);
-        if (button->button == vui::button_t::left && (_pick_from || (down && _viewer->picking)))
+        if (button->button == vui::pointer_button_t::left && (_pick_from || (down && _viewer->picking)))
         {
           pick(last, button->pressed);
           continue;
         }
-        if (button->button == vui::button_t::left && _viewer->wanted.mode == camera_mode_t::map)
+        if (button->button == vui::pointer_button_t::left && _viewer->wanted.mode == camera_mode_t::map)
           press_map(last, down);
-        if (button->button == vui::button_t::left)
+        if (button->button == vui::pointer_button_t::left)
           held.left = down;
-        else if (button->button == vui::button_t::middle)
+        else if (button->button == vui::pointer_button_t::middle)
           held.middle = down;
-        else if (button->button == vui::button_t::right)
+        else if (button->button == vui::pointer_button_t::right)
           held.right = down;
-        // The toolkit moves the focus to a pressable on a left press. The other two buttons ask
+        // The toolkit moves the focus to an input source on a left press. The other two buttons ask
         // for it, so that a field in the drawer stops taking the keys.
-        if (down && button->button != vui::button_t::left)
+        if (down && button->button != vui::pointer_button_t::left)
           ui::request_focus(scope, _scene);
       }
       else if (const auto *move = std::get_if<vui::pointer_move_event_t>(&*event))
@@ -1648,7 +1648,7 @@ private:
   ui::scope_t *_scope = nullptr;
   panel_t _panel;
   ui::drawer_t _drawer;
-  ui::pressable_t _scene{ui::focusable};
+  ui::input_source_t _scene{ui::focusable};
   // The drawer as it was last asked to be.
   bool _drawer_open = true;
   int _drawer_width = 340;

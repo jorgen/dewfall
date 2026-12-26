@@ -35,11 +35,11 @@ public:
     friend bool operator==(const props_t &, const props_t &) = default;
   };
   props_t props;
-  vui::ui::event_source_t<slide_event_t> changed;
+  vui::event_source_t<slide_event_t> changed;
 
-  [[nodiscard]] vui::ui::node_t view() const
+  [[nodiscard]] vui::node_t view() const
   {
-    namespace ui = vui::ui;
+    namespace ui = vui;
     const auto &theme = ui::theme();
     const int at = int(std::lround(fraction() * float(travel())));
     const bool lit = _track.hovered() || _track.held();
@@ -60,9 +60,9 @@ public:
                                             }}}};
   }
 
-  vui::ui::behaviour_t behave(vui::ui::scope_t &scope)
+  vui::behaviour_t behave(vui::scope_t &scope)
   {
-    namespace ui = vui::ui;
+    namespace ui = vui;
     auto drags = ui::subscribe<ui::drag_event_t>(_track);
     auto keys = ui::subscribe<vui::key_event_t>(_track);
     auto events = ui::merge(scope, drags, keys);
@@ -120,13 +120,13 @@ private:
     return (value - props.min) / (props.max - props.min);
   }
 
-  void ask(float at, vui::ui::scope_t &scope)
+  void ask(float at, vui::scope_t &scope)
   {
     const float value = props.logarithmic ? props.min * std::pow(props.max / props.min, at) : props.min + at * (props.max - props.min);
-    vui::ui::emit(changed, slide_event_t{this, value}, scope);
+    vui::emit(changed, slide_event_t{this, value}, scope);
   }
 
-  vui::ui::pressable_t _track{vui::ui::focusable};
+  vui::input_source_t _track{vui::focusable};
 };
 
 #endif // RENDERER_EXAMPLE_SLIDER_H

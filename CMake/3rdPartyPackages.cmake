@@ -32,7 +32,7 @@ if (DEW_BUILD_EXAMPLES)
     # examples/renderer only: its windows, input and UI, on the vio loop. vui pins a vio of its own;
     # the declaration above is the root's and wins, so the build has one vio. vui's other packages
     # (freetype, harfbuzz, vulkan_headers) are resolved through cmdep.lock, as vio's are.
-    CmDepFetchGit(vui 35253a2 https://github.com/jorgen/vui.git 35253a267a0572d66cd4ece3d4aac53eb8b50d23 SHA256=2f20127af521356034b9bcbbd154112766336396f60aa56f96e097fb5c59c1c7)
+    CmDepFetchGit(vui 2577ac1 https://github.com/jorgen/vui.git 2577ac185ff528f6f36fc6c1d844478c14145f2e SHA256=9dd343eb81c6d938097ac5fd03a99ad3d99bc54c708142478bb586778e521edf)
 endif ()
 
 # Python bindings only. The nanobind GitHub tarball does not contain the
