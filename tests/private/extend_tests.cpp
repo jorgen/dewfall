@@ -1623,3 +1623,42 @@ TEST_CASE("convert: over a file that is there, with the same input")
   CHECK(query(path) == points_of({k_town}));
   std::remove(path.c_str());
 }
+
+TEST_CASE("convert: no more is read than the writes keep up with")
+{
+  const std::string path = "convert_read_ahead_test.dew";
+  std::remove(path.c_str());
+  std::vector<box_t> boxes;
+  for (int i = 0; i < 40; i++)
+    boxes.push_back({.x = i * 50, .y = 0, .z = 0, .nx = 40, .ny = 40, .nz = 10, .seed = i});
+
+  std::atomic<int> begun{0};
+  g_on_chunk = [&](const box_t &, uint32_t emitted) { begun += emitted == 0; };
+  std::atomic<bool> writes{false};
+  int begun_without_writes = 0;
+  {
+    session_t session(path, dew_open_file_semantics_truncate);
+    session.converter->processor.set_read_ahead_bytes(1 << 20); // some five of the boxes
+    // It is called on the thread that writes, which gets no further.
+    session.messages.on_progress = [&] {
+      while (!writes)
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    };
+    session.add(boxes);
+    for (int before = -1; begun == 0 || before != begun;)
+    {
+      before = begun;
+      std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    }
+    begun_without_writes = begun;
+    writes = true;
+    dew_converter_wait_idle(session.converter);
+    CHECK(dew_converter_status(session.converter) == dew_conversion_status_completed);
+  }
+  g_on_chunk = nullptr;
+  MESSAGE("begun without writes: " << begun_without_writes);
+  CHECK(begun_without_writes < 20);
+  CHECK(begun == 40);
+  CHECK(query(path) == points_of(boxes));
+  std::remove(path.c_str());
+}

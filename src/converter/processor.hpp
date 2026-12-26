@@ -112,6 +112,8 @@ public:
   }
   void set_pre_init_node_point_limit(uint32_t node_point_limit);
   void set_pre_init_read_chunk_bytes(uint64_t bytes);
+  // How much may be in memory that is read, or is being read, and is not written yet. Before any file is added.
+  void set_read_ahead_bytes(int64_t bytes) { _read_sort_budget = bytes; }
   void set_runtime_callbacks(const dew_converter_runtime_callbacks_t &runtime_callbacks, void *user_ptr);
   void set_converter_callbacks(const dew_converter_file_convert_callbacks_t &convert_callbacks);
   // Of the files added from now on. The list is replaced and never changed, as the files being read hold it.
