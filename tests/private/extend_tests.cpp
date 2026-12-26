@@ -32,6 +32,7 @@
 #include "converter.hpp"
 #include "dataset_types.hpp"
 #include "decode.hpp"
+#include "frustum.hpp"
 #include "frustum_tree_walker.hpp"
 #include "index_format.hpp"
 #include "input_header.hpp"
@@ -1295,10 +1296,23 @@ TEST_CASE("left out: what is drawn has no hole in it, from near and from far")
     uint32_t wrong_parent = 0, holes = 0;
     for (auto &node : walker->m_new_nodes.point_subsets)
       wrong_parent += node.parent.level != UINT16_MAX && !drawn.contains(id_of(node.parent));
-    // Below a node that was gone into, every child is drawn, or is left out and has all of its own drawn.
+    dew::render::frustum_t frustum;
+    frustum.update(view);
+    const auto in_view = [&](const node_t &node) {
+      const auto key = std::ranges::find_if(s.nodes, [&](auto &n) { return &n.second == &node; })->first;
+      morton::morton192_t min;
+      std::copy(key.min.begin(), key.min.end(), min.data);
+      double from[3], to[3];
+      convert_morton_to_pos(s.registry.tree_config.scale, s.registry.tree_config.offset, min, from);
+      convert_morton_to_pos(s.registry.tree_config.scale, s.registry.tree_config.offset, morton::create_max(key.lod, min), to);
+      return frustum.test_aabb({from[0], from[1], from[2]}, {to[0], to[1], to[2]}) != dew::render::frustum_intersection_t::outside;
+    };
+    // Below a node that was gone into, every child is drawn, or is left out and, if it is in view, has all of its own drawn.
     const std::function<bool(const node_t &)> is_drawn = [&](const node_t &node) {
       if (!node.left_out)
         return drawn.contains(id_of(node.id));
+      if (!in_view(node))
+        return true;
       opened++;
       return std::ranges::all_of(node.children, [&](const node_key_t &child) { return is_drawn(s.nodes.at(child)); });
     };

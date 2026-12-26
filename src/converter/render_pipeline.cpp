@@ -542,7 +542,8 @@ static uint64_t node_key(const node_id_t &id)
 }
 
 // What is drawn over each node that has children in the list. A node whose points are in several parts counts as there
-// when all of them are.
+// when all of them are, and so do the nodes of an octant, which can be several where the level between is left out. One
+// that is out of view is not drawn, and is not missed: it must not make the dots grow in what is seen of its octant.
 static shown_by_node_t find_shown_octants(const render_list_t &render_list, float fade_duration_ms, uint32_t virtual_frame_index)
 {
   ankerl::unordered_dense::map<uint64_t, const node_aabb_t *> boxes;
@@ -562,7 +563,7 @@ static shown_by_node_t find_shown_octants(const render_list_t &render_list, floa
     if (is_new)
       it->second.fill(unseen);
     float &octant = it->second[octant_of(*box->second, np->walker_data.aabb)];
-    octant = std::min(octant, node_shown(*np, fade_duration_ms, virtual_frame_index));
+    octant = std::min(octant, np->walker_data.frustum_visible ? node_shown(*np, fade_duration_ms, virtual_frame_index) : 1.0f);
   }
   for (auto &[parent, octants] : shown)
     for (float &octant : octants)

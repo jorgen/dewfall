@@ -19,7 +19,10 @@
 
 #include "resident_source.hpp" // the LOD order, with what it needs
 
+#include "data_source.hpp" // render::frame_camera_cpp_t
 #include "point_gap.hpp"
+#include "render_pipeline.hpp"
+#include "renderer_callbacks.hpp"
 
 #include <algorithm>
 #include <random>
@@ -115,4 +118,38 @@ TEST_CASE("point gap: only the octants without a finer node are open")
     CAPTURE(octant);
     CHECK(group.octant_open[octant] == (octant == 1 ? 0.0f : octant == 6 ? 0.75f : 1.0f));
   }
+}
+
+TEST_CASE("point gap: of several nodes in an octant, all that are in view have to be drawn, and no other")
+{
+  render_list_t nodes;
+  const auto add = [&](uint16_t index, uint16_t parent, const node_aabb_t &aabb) {
+    auto &node = *nodes.emplace_back(std::make_unique<render_node_t>());
+    node.walker_data.node = {tree_id_t{0}, 1, index};
+    node.walker_data.parent = {tree_id_t{0}, 1, parent};
+    node.walker_data.aabb = node.walker_data.tight_aabb = aabb;
+    node.gpu_state = render_node_gpu_state::uploaded;
+    node.fade_state = render_node_fade_state::steady;
+    node.point_count = 100;
+    node.gap_in_steps = 10.0;
+  };
+  add(0, 100, box(0, 0, 0, 8));
+  add(1, 0, box(0, 0, 0, 2)); // the level between, of 4, is left out
+  add(2, 0, box(2, 0, 0, 2));
+
+  tree_config_t config = {};
+  config.scale = 0.01;
+  render::callback_manager_t callbacks(nullptr);
+  const auto open = [&] {
+    std::vector<dew_draw_group_t> groups;
+    uint64_t points = 0;
+    render::frame_camera_cpp_t camera = {};
+    emit_draws(nodes, callbacks, camera, config, reinterpret_cast<dew_to_render_t *>(&groups), 100.0f, 1000, 1.0, 0, 20, 0, points);
+    return groups.at(0).octant_open[0];
+  };
+  CHECK(open() == 0.0f);
+  nodes[2]->gpu_state = render_node_gpu_state::none; // not loaded yet
+  CHECK(open() == 1.0f);
+  nodes[2]->walker_data.frustum_visible = false;
+  CHECK(open() == 0.0f);
 }
