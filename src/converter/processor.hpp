@@ -266,7 +266,7 @@ private:
   vio::event_loop_t &_input_event_loop;
   point_reader_t _point_reader;
 
-  int64_t _read_sort_budget;
+  std::atomic<int64_t> _read_sort_budget;
   int64_t _read_sort_active_approximate_size;
   int64_t _unwritten_size = 0; // what was sorted and is not written yet: it takes from the budget too
   vio::event_pipe_t<uint64_t> _points_off_memory;
