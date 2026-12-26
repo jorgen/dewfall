@@ -43,11 +43,15 @@
 
 #include <vio/event_loop.h>
 #include <vio/objstore/create_object_store.h>
+#include <vio/operation/sleep.h>
 #include <vio/task.h>
 
 #include <fmt/printf.h>
 
+#include <algorithm>
+#include <chrono>
 #include <condition_variable>
+#include <coroutine>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -286,17 +290,112 @@ static dew_error_t to_points_error(const vio::error_t &e)
   return dew_error_t{e.code != 0 ? e.code : -1, e.msg};
 }
 
-// PUT one data object data/{object_id:08x} whose content is exactly `bytes`.
-vio::task_t<dew_error_t> dew2_put_object(vio::objstore::io_manager_t *io, uint32_t object_id, const uint8_t *bytes, uint32_t size, uint64_t *object_count)
+// Stores the objects of a DEW2 bucket, k_max_in_flight at a time: a dataset is a great many small ones, and a store
+// answers each only after a round trip. What fails is tried again for some minutes, but only once something has been
+// stored, so that a wrong address or key is told at once.
+class object_writer_t
 {
-  auto data = std::make_shared<uint8_t[]>(size);
-  memcpy(data.get(), bytes, size);
-  auto r = co_await io->write_object(bucket_data_object_name(object_id), std::move(data), size);
-  if (!r.has_value())
-    co_return to_points_error(r.error());
-  ++*object_count;
-  co_return dew_error_t{};
-}
+public:
+  object_writer_t(vio::event_loop_t &loop, vio::objstore::io_manager_t *io, bool report)
+    : _loop(loop)
+    , _io(io)
+    , _report(report)
+  {
+  }
+
+  // Returns once there is room for the object, with the error of any object before it. Whatever it returns, finish()
+  // has to be awaited before the writer goes away.
+  vio::task_t<dew_error_t> put(std::string name, const uint8_t *bytes, uint64_t size)
+  {
+    while (_in_flight >= k_max_in_flight)
+      co_await room_t{this, k_max_in_flight};
+    if (_error.code != 0)
+      co_return _error;
+    auto data = std::make_shared<uint8_t[]>(size);
+    memcpy(data.get(), bytes, size);
+    _in_flight++;
+    store(std::move(name), std::move(data), size);
+    co_return dew_error_t{};
+  }
+
+  vio::task_t<dew_error_t> finish()
+  {
+    while (_in_flight > 0)
+      co_await room_t{this, 1};
+    co_return _error;
+  }
+
+  uint64_t stored() const
+  {
+    return _stored;
+  }
+
+private:
+  using clock_t = std::chrono::steady_clock;
+  static constexpr int k_max_in_flight = 64;
+  static constexpr int k_max_attempts = 30;
+
+  struct room_t
+  {
+    object_writer_t *self;
+    int limit;
+    bool await_ready() const noexcept
+    {
+      return self->_in_flight < limit;
+    }
+    void await_suspend(std::coroutine_handle<> handle) noexcept
+    {
+      self->_waiter = handle;
+    }
+    void await_resume() const noexcept
+    {
+    }
+  };
+
+  vio::detached_task_t store(std::string name, std::shared_ptr<uint8_t[]> data, uint64_t size)
+  {
+    dew_error_t error = {};
+    for (int attempt = 0; attempt < k_max_attempts && _error.code == 0; attempt++)
+    {
+      if (attempt > 0)
+        (void)co_await vio::sleep(_loop, std::min(std::chrono::milliseconds(250) * (1 << std::min(attempt, 7)), std::chrono::milliseconds(20'000)));
+      auto r = co_await _io->write_object(name, data, size);
+      error = r.has_value() ? dew_error_t{} : to_points_error(r.error());
+      if (error.code == 0 || (_stored == 0 && attempt == 2))
+        break;
+    }
+    if (error.code == 0)
+    {
+      _stored++;
+      _bytes += size;
+      report();
+    }
+    else if (_error.code == 0)
+      _error = error;
+    _in_flight--;
+    if (_waiter)
+      std::exchange(_waiter, {}).resume();
+  }
+
+  void report()
+  {
+    const auto now = clock_t::now();
+    if (!_report || now - _reported < std::chrono::seconds(10))
+      return;
+    _reported = now;
+    fmt::print(stderr, "{} objects, {:.2f} GB stored\n", _stored, double(_bytes) / 1e9);
+  }
+
+  vio::event_loop_t &_loop;
+  vio::objstore::io_manager_t *_io;
+  bool _report;
+  int _in_flight = 0;
+  uint64_t _stored = 0;
+  uint64_t _bytes = 0;
+  dew_error_t _error = {};
+  std::coroutine_handle<> _waiter;
+  clock_t::time_point _reported = clock_t::now();
+};
 
 // HEAD the root manifest to decide whether an object destination already holds a dataset.
 vio::task_t<dew_error_t> dew2_probe_manifest(vio::objstore::io_manager_t *io, bool *exists)
@@ -314,7 +413,8 @@ vio::task_t<dew_error_t> dew2_probe_manifest(vio::objstore::io_manager_t *io, bo
 // Mirrors upload_handler_t's commit order (data objects < band < root); deterministic object-id
 // assignment means a re-run overwrites its own orphans. A fresh uuid is minted by the caller -- a
 // copy is a new dataset generation, resumable by no cache.
-vio::task_t<dew_error_t> do_copy_dew2(storage_backend_t *src, vio::objstore::io_manager_t *io, index_load_t *load, tree_registry_t *registry, const uint8_t (&uuid)[16], uint64_t *blob_count, uint64_t *tree_count, uint64_t *object_count)
+vio::task_t<dew_error_t> put_data_objects(storage_backend_t *src, object_writer_t *writer, index_load_t *load, tree_registry_t *registry, const uint8_t (&uuid)[16], uint64_t *blob_count, uint64_t *tree_count,
+                                          std::vector<uint8_t> *band_bytes, root_manifest_t *root)
 {
   // 1. Enumerate trees + the unique data blobs they reference.
   std::vector<std::pair<uint32_t, std::shared_ptr<tree_t>>> trees;
@@ -327,7 +427,7 @@ vio::task_t<dew_error_t> do_copy_dew2(storage_backend_t *src, vio::objstore::io_
     out.file_id = next_object_id++;
     out.offset = 0;
     out.size = size;
-    co_return co_await dew2_put_object(io, out.file_id, bytes, size, object_count);
+    co_return co_await writer->put(bucket_data_object_name(out.file_id), bytes, size);
   };
 
   // 2. Data blobs, verbatim, one object each.
@@ -401,32 +501,42 @@ vio::task_t<dew_error_t> do_copy_dew2(storage_backend_t *src, vio::objstore::io_
   band.next_object_id = next_object_id;
   if (load->attribute_configs_size)
     band.attributes_configs_snapshot.assign(load->attribute_configs.get(), load->attribute_configs.get() + load->attribute_configs_size);
-  auto band_bytes = serialize_band_manifest(band);
-  if (band_bytes.empty())
+  *band_bytes = serialize_band_manifest(band);
+  if (band_bytes->empty())
     co_return dew_error_t{-1, "failed to serialize band manifest"};
-  {
-    auto data = std::make_shared<uint8_t[]>(band_bytes.size());
-    memcpy(data.get(), band_bytes.data(), band_bytes.size());
-    auto r = co_await io->write_object(bucket_band_name(0), std::move(data), band_bytes.size());
-    if (!r.has_value())
-      co_return to_points_error(r.error());
-  }
 
-  // 6. Root manifest LAST -- the commit point.
-  root_manifest_t root;
-  memcpy(root.dataset_uuid, uuid, sizeof(root.dataset_uuid));
-  root.complete = 1;
-  root.band_count = 1;
-  root.next_object_id = next_object_id;
-  root.tree_registry = registry_loc;
-  root.attribute_configs = attributes_loc;
-  root.compression_stats = stats_loc;
-  root.perf_stats = perf_loc;
-  auto root_data = serialize_root_manifest(root);
-  auto r = co_await io->write_object(bucket_root_manifest_name(), std::move(root_data), k_root_manifest_size);
-  if (!r.has_value())
-    co_return to_points_error(r.error());
+  memcpy(root->dataset_uuid, uuid, sizeof(root->dataset_uuid));
+  root->complete = 1;
+  root->band_count = 1;
+  root->next_object_id = next_object_id;
+  root->tree_registry = registry_loc;
+  root->attribute_configs = attributes_loc;
+  root->compression_stats = stats_loc;
+  root->perf_stats = perf_loc;
   co_return dew_error_t{};
+}
+
+// The root manifest is the commit point, and the band manifest names data objects: each is written once everything it
+// leads to is stored.
+vio::task_t<dew_error_t> do_copy_dew2(storage_backend_t *src, object_writer_t *writer, index_load_t *load, tree_registry_t *registry, const uint8_t (&uuid)[16], uint64_t *blob_count, uint64_t *tree_count)
+{
+  std::vector<uint8_t> band_bytes;
+  root_manifest_t root;
+  auto error = co_await put_data_objects(src, writer, load, registry, uuid, blob_count, tree_count, &band_bytes, &root);
+  if (auto e = co_await writer->finish(); e.code != 0)
+    co_return e;
+  if (error.code != 0)
+    co_return error;
+
+  if (auto e = co_await writer->put(bucket_band_name(0), band_bytes.data(), band_bytes.size()); e.code != 0)
+    co_return e;
+  if (auto e = co_await writer->finish(); e.code != 0)
+    co_return e;
+
+  auto root_data = serialize_root_manifest(root);
+  if (auto e = co_await writer->put(bucket_root_manifest_name(), root_data.get(), k_root_manifest_size); e.code != 0)
+    co_return e;
+  co_return co_await writer->finish();
 }
 
 } // namespace
@@ -566,9 +676,11 @@ int cmd_copy(int argc, char **argv)
     std::random_device rd;
     for (auto &b : uuid)
       b = uint8_t(rd());
-    copy_err = run_on_loop_blocking(loop, [src_ptr, io_ptr = dest_io.get(), load_ptr = &load, registry_ptr = &registry, &uuid, blobs = &blob_count, trees = &tree_count, objects = &object_count]() -> vio::task_t<dew_error_t> {
-      return do_copy_dew2(src_ptr, io_ptr, load_ptr, registry_ptr, uuid, blobs, trees, objects);
+    object_writer_t writer(loop, dest_io.get(), !args.quiet);
+    copy_err = run_on_loop_blocking(loop, [src_ptr, writer_ptr = &writer, load_ptr = &load, registry_ptr = &registry, &uuid, blobs = &blob_count, trees = &tree_count]() -> vio::task_t<dew_error_t> {
+      return do_copy_dew2(src_ptr, writer_ptr, load_ptr, registry_ptr, uuid, blobs, trees);
     });
+    object_count = writer.stored();
   }
   else
   {
