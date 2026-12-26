@@ -15,7 +15,7 @@ CmDepFetchPackage(cmakerc 952ff https://github.com/vector-of-bool/cmrc/archive/9
 # vio brings its own event loop and BoringSSL (building it needs Go). Its own packages (boringssl,
 # ada, structify, cmakerc) are resolved through cmdep.lock; cmakerc and doctest here are the same
 # pins vio uses.
-CmDepFetchGit(vio 47b2785 https://github.com/jorgen/vio.git 47b27853c2dda178fa81842c0ce0540881fd199b SHA256=bac8a95ef71ad9f9e6de973c4b3a18a178366c19c45b7446a0e7dfe85955f231)
+CmDepFetchGit(vio fbb4568 https://github.com/jorgen/vio.git fbb45685cd3d0c3118e9febadb230d8bf72fe5d4 SHA256=c9068d1ace4e91ac4097bf9acaf1e33e240239e8429d1c0662ef041214bbc95d)
 CmDepFetchPackage(laszip 3.5.0 https://github.com/LASzip/LASzip/archive/refs/tags/3.5.0.tar.gz SHA256=6e9baac8689dfd2e1502ceafabb20c62b6cd572744d240fb755503fd57c2a6af)
 CmDepFetchPackage(libmorton 0.2.10 https://github.com/Forceflow/libmorton/archive/v0.2.10.tar.gz SHA256=5f4a8dbf350222b0bec35ad1bee6b76fa22e16ea364e1e80ca47d8f5a7210d6f)
 CmDepFetchPackage(argh 431bf323ac https://github.com/adishavit/argh/archive/431bf323acd3bb805483491ff277dac5d85772ad.tar.gz SHA256=af6579d9143b9e2445354796645648c2bbbecdbe3705ba825221861a95f936ea)

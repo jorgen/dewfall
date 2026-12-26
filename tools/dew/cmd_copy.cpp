@@ -59,6 +59,7 @@
 #include <memory>
 #include <mutex>
 #include <random>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
@@ -354,12 +355,21 @@ private:
 
   vio::detached_task_t store(std::string name, std::shared_ptr<uint8_t[]> data, uint64_t size)
   {
+    // write_object would wait for ever for an answer that never comes.
+    vio::objstore::write_options_t options;
+    options.max_attempts = 1;
+    options.idle_timeout = std::chrono::seconds(60);
+    options.part_size = std::max<uint64_t>(size, options.part_size); // never in parts, whatever the size of a tree
+    const vio::objstore::read_part_t read = [data](uint64_t offset, std::span<uint8_t> dst) -> vio::task_t<std::expected<uint64_t, vio::error_t>> {
+      memcpy(dst.data(), data.get() + offset, dst.size());
+      co_return uint64_t(dst.size());
+    };
     dew_error_t error = {};
     for (int attempt = 0; attempt < k_max_attempts && _error.code == 0; attempt++)
     {
       if (attempt > 0)
         (void)co_await vio::sleep(_loop, std::min(std::chrono::milliseconds(250) * (1 << std::min(attempt, 7)), std::chrono::milliseconds(20'000)));
-      auto r = co_await _io->write_object(name, data, size);
+      auto r = co_await _io->write_object_stream(name, size, read, options);
       error = r.has_value() ? dew_error_t{} : to_points_error(r.error());
       if (error.code == 0 || (_stored == 0 && attempt == 2))
         break;

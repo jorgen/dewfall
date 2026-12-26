@@ -76,12 +76,12 @@ CmDepLocked(unordered_dense
     REQUESTED_BY [==[.=4.1.2]==])
 
 CmDepLocked(vio
-    VERSION [==[47b2785]==]
+    VERSION [==[fbb4568]==]
     GIT [==[https://github.com/jorgen/vio.git]==]
-    COMMIT 47b27853c2dda178fa81842c0ce0540881fd199b
-    HASH SHA256=bac8a95ef71ad9f9e6de973c4b3a18a178366c19c45b7446a0e7dfe85955f231
+    COMMIT fbb45685cd3d0c3118e9febadb230d8bf72fe5d4
+    HASH SHA256=c9068d1ace4e91ac4097bf9acaf1e33e240239e8429d1c0662ef041214bbc95d
     DECLARED_BY .
-    REQUESTED_BY [==[.=47b2785]==] [==[vui=e090d73]==])
+    REQUESTED_BY [==[.=fbb4568]==] [==[vui=e090d73]==])
 
 CmDepLocked(vui
     VERSION [==[35253a2]==]
